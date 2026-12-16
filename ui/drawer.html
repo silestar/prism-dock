@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PrismDock Plugin Drawer</title>
+  <script>
+    (() => {
+      try {
+        const pref = localStorage.getItem('prism_dock_theme') || 'system';
+        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', pref === 'system' ? (dark ? 'dark' : 'light') : pref);
+      } catch {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="drawer-page">
+  <div class="docked-drawer-shell">
+    <header class="docked-drawer-head">
+      <div class="docked-drawer-title">
+        <span>🧩 插件扩展抽屉</span>
+        <span class="docked-drawer-profile" id="drProfileBadge"></span>
+      </div>
+      <div class="docked-drawer-ctrls">
+        <button class="emb-icon-btn" id="btnPinDrawer" onclick="togglePinDrawer()" title="打开浏览器时自动固定展开右侧抽屉">
+          📌
+        </button>
+        <button class="emb-icon-btn" onclick="refreshDrawer(true)" title="刷新抽屉插件状态">
+          ↻
+        </button>
+        <button class="emb-icon-btn" onclick="collapseDockedDrawer()" title="收起右侧插件抽屉 (Alt+P)">
+          ✕
+        </button>
+      </div>
+    </header>
+    <div class="docked-drawer-host" id="dockedDrawerHost"></div>
+  </div>
+  <div class="drawer-toast" id="drawerToast"></div>
+
+  <script src="/drawer_host.js"></script>
+  <script src="/drawer.js"></script>
+</body>
+</html>

@@ -1,0 +1,449 @@
+/* PrismDock Shared Plugin Drawer Host
+ *
+ * Supports both:
+ *  - Custom plugin views (`drawer_entry` HTML/JS mounted in isolated iframe with live postMessage bridge)
+ *  - Lightweight declarative cards + actions (`cards`, `actions`)
+ *
+ * Multi-plugin layout modes (each plugin chooses its own `drawer_mode`):
+ *  - "box": stacks vertically inside the system built-in Overview tab (`📦 概览`),
+ *           or directly in the drawer if no plugin requests a dedicated tab.
+ *  - "tab": gets its own full-height tab alongside the system built-in `📦 概览` tab.
+ *
+ * Preserves mounted custom iframes across background polls so inputs & scroll never reset.
+ */
+
+(() => {
+  const TAB_STORAGE_KEY = 'prism_dock_drawer_tab';
+
+  function escHtml(v) {
+    return String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function defaultAppPill(appId) {
+    const key = String(appId || '').trim().toLowerCase();
+    if (!key || key === 'global') return '<span class="app-pill app-global">通用</span>';
+    return `<span class="app-pill app-global">${escHtml(key.toUpperCase())}</span>`;
+  }
+
+  function buildDrawerIframeUrl(panel, profileId, theme) {
+    const rel = String(panel.drawer_entry || '').replace(/^\/+/, '');
+    const qs = new URLSearchParams({
+      theme: theme || 'dark',
+      profile: profileId || '',
+      mode: panel.drawer_mode || 'tab',
+    });
+    return `/plugin-ui/${encodeURIComponent(panel.plugin_id)}/${rel}?${qs.toString()}`;
+  }
+
+  function postContextToIframe(iframe, profileId, theme, forceRefresh = false, tagFilter = undefined) {
+    try {
+      if (!iframe || !iframe.contentWindow) return;
+      const payload = {
+        type: 'prismdock-context',
+        profile_id: profileId || '',
+        theme: theme || 'dark',
+        refresh: Boolean(forceRefresh),
+      };
+      if (typeof tagFilter === 'string') {
+        payload.tagFilter = tagFilter;
+      }
+      iframe.contentWindow.postMessage(payload, '*');
+      iframe.contentWindow.postMessage(
+        { type: 'prismdock-theme', theme: theme || 'dark' },
+        '*'
+      );
+    } catch {}
+  }
+
+  function renderCardHtml(panel, panelIdx, opts) {
+    const pillFn = opts.renderAppPill || defaultAppPill;
+    const actions = Array.isArray(panel.actions) ? panel.actions : [];
+    const actionsHtml = actions.length
+      ? `<div class="drawer-actions-grid">${actions
+          .map((a, aIdx) => {
+            const v = a.variant || 'default';
+            const vCls =
+              v === 'primary'
+                ? 'btn-primary'
+                : v === 'success'
+                  ? 'btn-success'
+                  : v === 'purple'
+                    ? 'btn-purple'
+                    : v === 'danger'
+                      ? 'btn-danger'
+                      : '';
+            const spanCls = a.full_width ? ' drawer-action-full' : '';
+            return `<button class="btn btn-sm ${vCls}${spanCls}" data-drawer-act-p="${panelIdx}" data-drawer-act-a="${aIdx}" title="${escHtml(a.title || a.label || '')}">${escHtml(a.label || '执行')}</button>`;
+          })
+          .join('')}</div>`
+      : '';
+
+    const hasWb = Boolean(panel.ui_entry) && !panel.hide_default_workbench_btn;
+    const wbBtnCls =
+      actions.length && panel.workbench_btn_variant !== 'primary'
+        ? 'btn btn-sm'
+        : 'btn btn-sm btn-primary';
+    const wbBtn = hasWb
+      ? `<button class="${wbBtnCls}" style="width:100%;" data-drawer-open-wb="${escHtml(panel.plugin_id)}">${escHtml(panel.ui_icon || '🚀')} 打开 ${escHtml(panel.ui_label || panel.title || panel.plugin_id)}</button>`
+      : '';
+
+    const errBlock = panel.error
+      ? `<div style="font-size:11.2px;color:var(--red);font-family:var(--font-mono);">⚠ ${escHtml(panel.error)}</div>`
+      : '';
+
+    const exampleBtn =
+      panel.plugin_id === 'example-reference' && opts.onPingExample
+        ? `<button class="btn btn-sm btn-primary" data-drawer-ping-example="1">🧪 测试插件 Action 回调</button>`
+        : '';
+
+    return `
+      <div class="section-card" style="padding:12px;">
+        <div class="section-title">
+          <span>${escHtml(panel.title || panel.plugin_id)}</span>
+          ${pillFn(panel.target_app || 'global')}
+        </div>
+        ${errBlock}
+        ${(panel.cards || [])
+          .map(
+            (c) => `
+            <div style="font-size:12px;line-height:1.55;white-space:pre-line;">
+              <div style="font-weight:600;margin-bottom:3px;">${escHtml(c.title)}</div>
+              <div style="color:var(--text-secondary);">${escHtml(c.body)}</div>
+            </div>
+          `
+          )
+          .join('')}
+        ${actionsHtml}
+        ${wbBtn}
+        ${exampleBtn}
+      </div>
+    `;
+  }
+
+  function ensureShell(container) {
+    if (container.__drawerShell) return container.__drawerShell;
+    container.innerHTML = '';
+    const tabBar = document.createElement('div');
+    tabBar.className = 'drawer-tab-bar';
+    tabBar.style.display = 'none';
+
+    const panesWrap = document.createElement('div');
+    panesWrap.className = 'drawer-panes-wrap';
+
+    const overviewPane = document.createElement('div');
+    overviewPane.className = 'drawer-pane drawer-pane-overview';
+
+    panesWrap.appendChild(overviewPane);
+    container.appendChild(tabBar);
+    container.appendChild(panesWrap);
+
+    const shell = {
+      tabBar,
+      panesWrap,
+      overviewPane,
+      tabPanes: new Map(), // plugin_id -> { pane, iframe, entry, lastProfile, lastTheme }
+      boxIframes: new Map(), // plugin_id -> { wrap, iframe, entry, lastProfile, lastTheme, lastTagFilter }
+      boxCards: new Map(), // plugin_id -> { wrap, lastHtml }
+      emptyBoxEl: null,
+      activeTab: localStorage.getItem(TAB_STORAGE_KEY) || '',
+      lastPanels: [],
+      lastOpts: null,
+    };
+    container.__drawerShell = shell;
+    return shell;
+  }
+
+  function bindCardEvents(rootEl, shell) {
+    rootEl.querySelectorAll('[data-drawer-open-wb]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-drawer-open-wb');
+        shell.lastOpts?.onOpenWorkbench?.(pid, {});
+      });
+    });
+    rootEl.querySelectorAll('[data-drawer-act-p]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pIdx = Number(btn.getAttribute('data-drawer-act-p'));
+        const aIdx = Number(btn.getAttribute('data-drawer-act-a'));
+        const panel = shell.lastPanels[pIdx];
+        const act = panel?.actions?.[aIdx];
+        if (!panel || !act) return;
+        if (act.kind === 'workbench') {
+          shell.lastOpts?.onOpenWorkbench?.(panel.plugin_id, act.params || {});
+        } else {
+          shell.lastOpts?.onRunAction?.(panel, act, btn);
+        }
+      });
+    });
+    rootEl.querySelectorAll('[data-drawer-ping-example]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        shell.lastOpts?.onPingExample?.();
+      });
+    });
+    rootEl.querySelectorAll('[data-drawer-open-center]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        shell.lastOpts?.onOpenPluginCenter?.();
+      });
+    });
+  }
+
+  function render(container, opts) {
+    if (!container) return;
+    const shell = ensureShell(container);
+    const panels = Array.isArray(opts.panels) ? opts.panels : [];
+    const profileId = opts.profileId || '';
+    const theme = opts.theme || 'dark';
+    const forceRefresh = Boolean(opts.forceRefresh);
+    shell.lastPanels = panels;
+    shell.lastOpts = opts;
+
+    const indexed = panels.map((p, idx) => ({ panel: p, idx }));
+    const tabItems = indexed.filter((x) => x.panel.drawer_mode === 'tab');
+    const boxItems = indexed.filter((x) => x.panel.drawer_mode !== 'tab');
+    const multiTab = tabItems.length > 0;
+
+    // 1. Determine active tab
+    const validTabIds = new Set(['__overview__', ...tabItems.map((x) => x.panel.plugin_id)]);
+    if (!multiTab) {
+      shell.activeTab = '__overview__';
+    } else if (!validTabIds.has(shell.activeTab)) {
+      const saved = localStorage.getItem(TAB_STORAGE_KEY) || '';
+      if (validTabIds.has(saved)) {
+        shell.activeTab = saved;
+      } else {
+        shell.activeTab = tabItems[0].panel.plugin_id;
+      }
+    }
+
+    // 2. Render tab bar (only in multi-tab mode; always includes built-in Overview tab for all box plugins)
+    if (multiTab) {
+      shell.tabBar.style.display = 'flex';
+      const tabsDef = [
+        {
+          id: '__overview__',
+          label: boxItems.length > 0 ? `📦 概览 (${boxItems.length})` : '📦 概览',
+          title: '系统内置主标签页（汇总所有平铺卡片与轻量插件）',
+        },
+        ...tabItems.map((x) => ({
+          id: x.panel.plugin_id,
+          label: `${x.panel.drawer_icon || '🧩'} ${x.panel.drawer_label || x.panel.title || x.panel.plugin_id}`,
+          title: x.panel.title || x.panel.plugin_id,
+        })),
+      ];
+      shell.tabBar.innerHTML = tabsDef
+        .map(
+          (t) =>
+            `<button class="drawer-tab ${shell.activeTab === t.id ? 'active' : ''}" data-dtab="${escHtml(t.id)}" title="${escHtml(t.title)}">${escHtml(t.label)}</button>`
+        )
+        .join('');
+      shell.tabBar.querySelectorAll('.drawer-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const next = btn.getAttribute('data-dtab') || '__overview__';
+          shell.activeTab = next;
+          try {
+            localStorage.setItem(TAB_STORAGE_KEY, next);
+          } catch {}
+          render(container, { ...shell.lastOpts, forceRefresh: false });
+        });
+      });
+    } else {
+      shell.tabBar.style.display = 'none';
+      shell.tabBar.innerHTML = '';
+    }
+
+    // 3. Reconcile box-mode plugins inside the built-in Overview pane IN-PLACE
+    //    (NEVER detach/re-append mounted iframes — moving an iframe in DOM reloads it!)
+    const activeBoxCustomIds = new Set(
+      boxItems.filter((x) => Boolean(x.panel.drawer_entry)).map((x) => x.panel.plugin_id)
+    );
+    const activeBoxCardIds = new Set(
+      boxItems.filter((x) => !x.panel.drawer_entry).map((x) => x.panel.plugin_id)
+    );
+    for (const [pid, rec] of shell.boxIframes.entries()) {
+      if (!activeBoxCustomIds.has(pid)) {
+        rec.wrap.remove();
+        shell.boxIframes.delete(pid);
+      }
+    }
+    for (const [pid, rec] of shell.boxCards.entries()) {
+      if (!activeBoxCardIds.has(pid)) {
+        rec.wrap.remove();
+        shell.boxCards.delete(pid);
+      }
+    }
+
+    if (boxItems.length === 0) {
+      const emptyHtml = `
+        <div class="section-title"><span>${multiTab ? '系统内置概览页' : '插件扩展就绪'}</span></div>
+        <div style="font-size:12px;color:var(--text-secondary);line-height:1.55;">
+          ${
+            multiTab
+              ? '所有轻量平铺型（<code>box</code> 模式）插件都会汇总展示在此主标签页；上方可切换各个独立插件专属标签页。'
+              : '当前身份未挂载额外扩展面板。<br/><br/>插件可自由声明 <code>drawer_entry</code> 自定义界面，并自主选择独立 <code>tab</code> 或平铺 <code>box</code> 模式。'
+          }
+        </div>
+        ${opts.onOpenPluginCenter ? '<button class="btn btn-sm" data-drawer-open-center="1">🧩 打开插件扩展中心</button>' : ''}
+      `;
+      if (!shell.emptyBoxEl) {
+        const emptyBox = document.createElement('div');
+        emptyBox.className = 'section-card';
+        emptyBox.style.padding = '12px';
+        shell.emptyBoxEl = emptyBox;
+        shell.overviewPane.appendChild(emptyBox);
+      }
+      if (shell.emptyBoxEl.dataset.lastHtml !== emptyHtml) {
+        shell.emptyBoxEl.innerHTML = emptyHtml;
+        shell.emptyBoxEl.dataset.lastHtml = emptyHtml;
+        bindCardEvents(shell.emptyBoxEl, shell);
+      }
+    } else {
+      if (shell.emptyBoxEl) {
+        shell.emptyBoxEl.remove();
+        shell.emptyBoxEl = null;
+      }
+      for (const { panel, idx } of boxItems) {
+        if (panel.drawer_entry) {
+          let rec = shell.boxIframes.get(panel.plugin_id);
+          if (!rec || rec.entry !== panel.drawer_entry) {
+            if (rec) rec.wrap.remove();
+            const wrap = document.createElement('div');
+            wrap.className = 'drawer-custom-box';
+            const iframe = document.createElement('iframe');
+            iframe.className = 'drawer-iframe-box';
+            iframe.setAttribute('data-plugin-drawer-id', panel.plugin_id);
+            const initH = Number(panel.drawer_height || 0);
+            iframe.style.height = `${initH >= 80 ? initH : 240}px`;
+            iframe.src = buildDrawerIframeUrl(panel, profileId, theme);
+            iframe.addEventListener('load', () => {
+              postContextToIframe(
+                iframe,
+                shell.lastOpts?.profileId || '',
+                shell.lastOpts?.theme || 'dark',
+                false,
+                shell.lastOpts?.tagFilter
+              );
+            });
+            wrap.appendChild(iframe);
+            shell.overviewPane.appendChild(wrap);
+            rec = { wrap, iframe, entry: panel.drawer_entry, lastProfile: profileId, lastTheme: theme, lastTagFilter: opts.tagFilter };
+            shell.boxIframes.set(panel.plugin_id, rec);
+          } else if (rec.lastProfile !== profileId || rec.lastTheme !== theme || rec.lastTagFilter !== opts.tagFilter || forceRefresh) {
+            rec.lastProfile = profileId;
+            rec.lastTheme = theme;
+            rec.lastTagFilter = opts.tagFilter;
+            postContextToIframe(rec.iframe, profileId, theme, forceRefresh, opts.tagFilter);
+          }
+        } else {
+          const cardHtml = renderCardHtml(panel, idx, opts);
+          let rec = shell.boxCards.get(panel.plugin_id);
+          if (!rec) {
+            const wrap = document.createElement('div');
+            wrap.innerHTML = cardHtml;
+            bindCardEvents(wrap, shell);
+            shell.overviewPane.appendChild(wrap);
+            shell.boxCards.set(panel.plugin_id, { wrap, lastHtml: cardHtml });
+          } else if (rec.lastHtml !== cardHtml) {
+            rec.wrap.innerHTML = cardHtml;
+            rec.lastHtml = cardHtml;
+            bindCardEvents(rec.wrap, shell);
+          }
+        }
+      }
+    }
+
+    // 4. Reconcile tab-mode plugins (persistent full-height panes — zero reload on poll!)
+    const activeTabIds = new Set(tabItems.map((x) => x.panel.plugin_id));
+    for (const [pid, rec] of shell.tabPanes.entries()) {
+      if (!activeTabIds.has(pid)) {
+        rec.pane.remove();
+        shell.tabPanes.delete(pid);
+      }
+    }
+
+    for (const { panel, idx } of tabItems) {
+      let rec = shell.tabPanes.get(panel.plugin_id);
+      if (panel.drawer_entry) {
+        if (!rec || !rec.iframe || rec.entry !== panel.drawer_entry) {
+          if (rec) rec.pane.remove();
+          const pane = document.createElement('div');
+          pane.className = 'drawer-pane drawer-pane-tab-iframe';
+          const iframe = document.createElement('iframe');
+          iframe.className = 'drawer-iframe-full';
+          iframe.setAttribute('data-plugin-drawer-id', panel.plugin_id);
+          iframe.src = buildDrawerIframeUrl(panel, profileId, theme);
+          iframe.addEventListener('load', () => {
+            postContextToIframe(iframe, shell.lastOpts?.profileId || '', shell.lastOpts?.theme || 'dark', false);
+          });
+          pane.appendChild(iframe);
+          shell.panesWrap.appendChild(pane);
+          rec = { pane, iframe, entry: panel.drawer_entry, lastProfile: profileId, lastTheme: theme };
+          shell.tabPanes.set(panel.plugin_id, rec);
+        } else if (rec.lastProfile !== profileId || rec.lastTheme !== theme || forceRefresh) {
+          rec.lastProfile = profileId;
+          rec.lastTheme = theme;
+          postContextToIframe(rec.iframe, profileId, theme, forceRefresh);
+        }
+      } else {
+        if (!rec || rec.iframe) {
+          if (rec) rec.pane.remove();
+          const pane = document.createElement('div');
+          pane.className = 'drawer-pane drawer-pane-overview';
+          shell.panesWrap.appendChild(pane);
+          rec = { pane, iframe: null, entry: '', lastProfile: profileId, lastTheme: theme };
+          shell.tabPanes.set(panel.plugin_id, rec);
+        }
+        rec.pane.innerHTML = renderCardHtml(panel, idx, opts);
+        bindCardEvents(rec.pane, shell);
+      }
+    }
+
+    // 5. Show only active pane
+    shell.overviewPane.style.display = shell.activeTab === '__overview__' ? 'flex' : 'none';
+    for (const [pid, rec] of shell.tabPanes.entries()) {
+      rec.pane.style.display = shell.activeTab === pid ? 'flex' : 'none';
+    }
+  }
+
+  function syncContext(container, { profileId, theme, tagFilter, forceRefresh = false } = {}) {
+    const shell = container?.__drawerShell;
+    if (!shell) return;
+    if (shell.lastOpts) {
+      if (profileId !== undefined) shell.lastOpts.profileId = profileId;
+      if (theme !== undefined) shell.lastOpts.theme = theme;
+      if (tagFilter !== undefined) shell.lastOpts.tagFilter = tagFilter;
+    }
+    const effProfile = profileId !== undefined ? profileId : shell.lastOpts?.profileId || '';
+    const effTheme = theme !== undefined ? theme : shell.lastOpts?.theme || 'dark';
+    const effTag = tagFilter !== undefined ? tagFilter : shell.lastOpts?.tagFilter;
+    for (const rec of shell.tabPanes.values()) {
+      if (rec.iframe) {
+        rec.lastProfile = effProfile;
+        rec.lastTheme = effTheme;
+        postContextToIframe(rec.iframe, effProfile, effTheme, forceRefresh, effTag);
+      }
+    }
+    for (const rec of shell.boxIframes.values()) {
+      if (rec.iframe) {
+        rec.lastProfile = effProfile;
+        rec.lastTheme = effTheme;
+        rec.lastTagFilter = effTag;
+        postContextToIframe(rec.iframe, effProfile, effTheme, forceRefresh, effTag);
+      }
+    }
+  }
+
+  function handleResize(container, pluginId, height) {
+    const shell = container?.__drawerShell;
+    if (!shell || !pluginId) return;
+    const rec = shell.boxIframes.get(pluginId);
+    if (!rec?.iframe) return;
+    const h = Math.max(80, Math.min(900, Math.round(Number(height) || 240)));
+    rec.iframe.style.height = `${h}px`;
+  }
+
+  window.PrismDrawerHost = { render, syncContext, handleResize };
+})();

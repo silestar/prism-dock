@@ -1,0 +1,86 @@
+# ==============================================================================
+# PrismDock — Privacy-First .gitignore
+# Core rule: Never commit browser profiles, cookies, fingerprints, API keys,
+# real proxy/VPS endpoints, or runtime task/report exchange files.
+# ==============================================================================
+
+# --- Account Profiles, Cookies & Persistent Browser Storage ---
+profiles/
+data/
+*.profile.json
+*cookies*.json
+*cookies*.txt
+
+# --- Local Secrets, Personal Configs & Environment Files ---
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.yaml
+*.local.yml
+*.local.toml
+config/local/
+secrets/
+*.pem
+*.key
+*.dpapi
+
+# --- Bridge & Runtime Exchange Artifacts ---
+bridge/inbox/
+bridge/outbox/
+bridge/*.md
+runtime/
+logs/
+*.log
+tmp/
+temp/
+screenshots/
+
+# --- Downloaded Browser Engines & Large Binaries ---
+engines/
+browsers/
+vendor/
+*.zip
+*.7z
+*.tar.gz
+*.exe
+*.msi
+*.crx
+*.xpi
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+release/
+*.egg-info/
+
+# --- Node / Frontend ---
+node_modules/
+.vite/
+out/
+dist-electron/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# --- OS & Editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo

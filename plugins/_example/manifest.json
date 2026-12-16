@@ -1,0 +1,15 @@
+{
+  "id": "example-reference",
+  "name": "示例参考插件（契约演示）",
+  "version": "0.1.0",
+  "target_app": "global",
+  "description": "面向未来 M2 扩展的最小参考插件，演示 PrismDock 插件清单、声明式抽屉面板与动作处理契约（默认关闭）。",
+  "entry": "plugin.py",
+  "hooks": [
+    "get_panel_state",
+    "handle_action",
+    "parse_response"
+  ],
+  "default_enabled": false,
+  "is_example": true
+}

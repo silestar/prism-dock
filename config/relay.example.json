@@ -1,0 +1,27 @@
+{
+  "_comment": "复制本文件为 config/relay.local.json（已加入 .gitignore）并填写真实本机 Clash 端口与备注名称",
+  "main_proxy": {
+    "name": "Clash-Main",
+    "url": "http://127.0.0.1:7897"
+  },
+  "vps_nodes": [
+    {
+      "id": "vps1",
+      "name": "VPS-01",
+      "url": "http://127.0.0.1:20001",
+      "note": "链式出口 1（建议分配给 3~4 个账号）"
+    },
+    {
+      "id": "vps2",
+      "name": "VPS-02",
+      "url": "http://127.0.0.1:20002",
+      "note": "链式出口 2（建议分配给 3~4 个账号）"
+    },
+    {
+      "id": "vps3",
+      "name": "VPS-03",
+      "url": "http://127.0.0.1:20003",
+      "note": "链式出口 3（建议分配给 3~4 个账号）"
+    }
+  ]
+}

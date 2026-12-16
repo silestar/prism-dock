@@ -1,0 +1,38 @@
+# ==============================================================================
+# PrismDock — Clash Verge Rev 全局扩展配置（Merge YAML）参考模板
+# ==============================================================================
+# 使用方式（确保订阅更新永远不会冲掉多端口分流）：
+# 1. 打开 Clash Verge Rev → 左侧「订阅 (Profiles)」→ 点击底部「全局扩展配置 (Global Merge)」
+# 2. 将下方 listeners 片段合入你的全局扩展配置，并把 proxy 字段改为你在 Clash 中
+#    真实的 3 个链式落地 VPS 节点名称（必须逐字完全一致，含空格/emoji）
+# 3. 保存后重启/重载内核，在 PrismDock 目录运行：
+#       .venv\Scripts\python.exe scripts\m0_relay_check.py
+#    验证 3 个端口全部通畅且返回 3 个互不相同的真实出口 IP。
+#
+# 注意：
+# - 此配置假设你的 3 台落地 VPS 节点已经配置了统一的 dialer-proxy（前置中转节点或代理组）。
+# - 如果你原本的订阅或全局扩展中已经存在其他 listeners，请优先使用同目录的
+#   `clash-verge-script.example.js`（全局扩展脚本），它采用安全追加模式，不会覆盖已有 listeners。
+# ==============================================================================
+
+listeners:
+  - name: prism-vps-1
+    type: mixed
+    listen: 127.0.0.1
+    port: 20001
+    udp: true
+    proxy: "替换为你的落地VPS节点1名称"
+
+  - name: prism-vps-2
+    type: mixed
+    listen: 127.0.0.1
+    port: 20002
+    udp: true
+    proxy: "替换为你的落地VPS节点2名称"
+
+  - name: prism-vps-3
+    type: mixed
+    listen: 127.0.0.1
+    port: 20003
+    udp: true
+    proxy: "替换为你的落地VPS节点3名称"

@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PrismDock — 通用多平台隔离工作台</title>
+  <script>
+    (() => {
+      try {
+        const pref = localStorage.getItem('prism_dock_theme') || 'system';
+        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', pref === 'system' ? (dark ? 'dark' : 'light') : pref);
+      } catch {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Top Strip -->
+  <header class="title-strip">
+    <div class="strip-left">
+      <div class="brand-chip">
+        <span class="brand-icon">◈</span>
+        <span>PrismDock</span>
+      </div>
+      <span class="engine-status-pill" id="engineStatusPill">内核检测中...</span>
+    </div>
+    <div class="strip-right">
+      <button class="btn btn-xs update-pill" id="btnPluginUpdateBadge" style="display:none;" onclick="openPluginCenterToUpdates()" title="发现已安装插件有新版本，点击一键在线热更新">
+        🧩 插件可更新
+      </button>
+      <button class="btn btn-xs update-pill" id="btnUpdateBadge" style="display:none;" onclick="openSettingsToUpdater()" title="发现 PrismDock 新版本，点击查看更新日志并在线升级">
+        ⬆ 新版本
+      </button>
+      <button class="btn btn-xs" id="btnLockPin" style="display:none;" onclick="lockWorkspaceNow()" title="立即锁定工作台 (PIN 隐私锁)">
+        🔒
+      </button>
+      <button class="btn btn-xs" id="btnReturnWorkbench" style="display:none;" onclick="setEmbeddedViewVisible(false)" title="收起右侧内置网页，展开完整管理台">
+        🏠 管理台
+      </button>
+      <button class="btn btn-xs" id="btnWindowMode" onclick="toggleWindowMode()" title="在完整工作台与左侧停靠条之间切换">
+        📌 左侧停靠
+      </button>
+      <div class="theme-switch" title="界面色调：浅色 / 深色 / 跟随系统">
+        <button class="theme-opt" data-theme-pref="light" onclick="setThemePreference('light')">☀<span class="theme-opt-label"> 浅色</span></button>
+        <button class="theme-opt" data-theme-pref="dark" onclick="setThemePreference('dark')">🌙<span class="theme-opt-label"> 深色</span></button>
+        <button class="theme-opt" data-theme-pref="system" onclick="setThemePreference('system')">💻<span class="theme-opt-label"> 跟随系统</span></button>
+      </div>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="pool-bar">
+        <span>活跃防并发上限</span>
+        <span class="pool-pill" id="poolPill">运行 0 / 2</span>
+      </div>
+
+      <div class="sidebar-controls">
+        <input class="search-input" id="searchInput" placeholder="搜索账号、标签、邮箱或项目... (Ctrl+K)" oninput="onSearchInput()" />
+        <div class="filter-row" id="appFilterRow">
+          <button class="chip active" data-filter="ALL" onclick="setAppFilter('ALL')">全部</button>
+          <button class="chip" data-filter="embedded" onclick="setAppFilter('embedded')">⚡ 内置单窗</button>
+          <button class="chip" data-filter="fp" onclick="setAppFilter('fp')">🛡️ 真指纹</button>
+        </div>
+      </div>
+
+      <div class="account-list" id="profileList"></div>
+
+      <div class="sidebar-footer">
+        <button class="footer-btn" onclick="openProfileModal()">
+          <span>➕</span><span>新建身份档案</span>
+        </button>
+        <div id="pluginUiMounts" style="display:flex;flex-direction:column;gap:4px;"></div>
+        <button class="footer-btn" onclick="openPluginCenterSmart()">
+          <span>🧩</span><span>插件扩展中心</span>
+          <span class="badge-count update-dot-badge" id="pluginUpdateBadge" style="display:none;"></span>
+          <span class="badge-count" id="pluginBadge">0</span>
+        </button>
+        <button class="footer-btn" onclick="openModal('settingsModal')">
+          <span>⚙️</span><span>系统设置与维护</span>
+          <span class="badge-count update-dot-badge" id="settingsUpdateBadge" style="display:none;">新版本</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Center Workspace -->
+    <main class="workspace">
+      <header class="topbar" id="workspaceTopbar"></header>
+      <section class="workspace-body" id="workspaceBody"></section>
+    </main>
+
+    <!-- Right App-Scoped Plugin Drawer -->
+    <aside class="plugin-drawer" id="pluginDrawer">
+      <div class="drawer-header">
+        <span>🧩 插件扩展抽屉</span>
+        <button class="icon-btn" onclick="togglePluginDrawer()" title="收起/展开插件抽屉 (Alt+P)">✕</button>
+      </div>
+      <div class="drawer-body" id="pluginDrawerBody"></div>
+      <div class="log-box">
+        <div class="log-head">
+          <span>LOCAL RUNTIME LOG</span>
+          <button style="font-size:10px;color:var(--accent-text);" onclick="clearLogs()">清空</button>
+        </div>
+        <div class="log-lines" id="logLines"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Modal: Create / Edit Profile -->
+  <div class="modal-backdrop" id="profileModal" onclick="closeBackdrop(event, 'profileModal')">
+    <div class="modal">
+      <div class="modal-header">
+        <span id="profileModalTitle">➕ 新建身份档案</span>
+        <button class="icon-btn" onclick="closeModal('profileModal')">✕</button>
+      </div>
+      <div class="modal-body" id="profileModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Plugin Center -->
+  <div class="modal-backdrop" id="pluginModal" onclick="closeBackdrop(event, 'pluginModal')">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <span>🧩 插件扩展中心（App-Scoped 契约）</span>
+        <button class="icon-btn" onclick="closeModal('pluginModal')">✕</button>
+      </div>
+      <div class="modal-body" id="pluginModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Settings -->
+  <div class="modal-backdrop" id="settingsModal" onclick="closeBackdrop(event, 'settingsModal')">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <span>⚙️ 系统设置与维护</span>
+        <button class="icon-btn" onclick="closeModal('settingsModal')">✕</button>
+      </div>
+      <div class="modal-body" id="settingsModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Plugin Custom Workbench (Generic SDK v2) -->
+  <div class="modal-backdrop" id="pluginWorkbenchModal" onclick="closeBackdrop(event, 'pluginWorkbenchModal')">
+    <div class="modal modal-plugin-xl">
+      <div class="modal-header">
+        <span id="pluginWorkbenchTitle">🧩 插件工作台</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn btn-xs" onclick="reloadPluginWorkbench()" title="刷新插件界面">↻ 刷新</button>
+          <button class="icon-btn" onclick="closeModal('pluginWorkbenchModal')">✕</button>
+        </div>
+      </div>
+      <div class="modal-body plugin-workbench-body">
+        <iframe id="pluginWorkbenchFrame" class="plugin-workbench-frame" src="about:blank"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen PIN Privacy Lock Overlay -->
+  <div class="pin-overlay" id="pinLockOverlay">
+    <div class="pin-card">
+      <div class="brand-icon" style="width:42px;height:42px;font-size:20px;border-radius:12px;">◈</div>
+      <h3 style="font-size:16px;font-weight:700;">PrismDock 已锁定</h3>
+      <p style="font-size:12px;color:var(--text-secondary);">请输入 4–8 位隐私锁 PIN 密码继续使用工作台</p>
+      <input
+        id="pinUnlockInput"
+        class="pin-input"
+        type="password"
+        inputmode="numeric"
+        maxlength="8"
+        placeholder="输入 PIN 密码"
+        onkeydown="if(event.key==='Enter') unlockWorkspacePin()"
+      />
+      <div class="pin-error" id="pinUnlockError"></div>
+      <button class="btn btn-primary" style="width:100%;justify-content:center;padding:8px 14px;" onclick="unlockWorkspacePin()">🔓 解锁进入工作台</button>
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+
+  <script src="/drawer_host.js"></script>
+  <script src="/app.js"></script>
+  <script src="/profile_modal.js"></script>
+  <script src="/plugin_center.js"></script>
+  <script src="/settings_modal.js"></script>
+</body>
+</html>

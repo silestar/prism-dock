@@ -1,0 +1,1013 @@
+/* PrismDock Settings, Download Channel, Engine Installer, Online Updater & PIN Lock */
+
+// ---------------- Settings & Maintenance Modal ----------------
+
+function formatBytesMb(b) {
+  return `${(Number(b || 0) / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatSpeed(bps) {
+  const v = Number(bps || 0);
+  if (v <= 0) return '';
+  if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(2)} MB/s`;
+  return `${(v / 1024).toFixed(0)} KB/s`;
+}
+
+function getActiveDownloadChannelLabel(proxyId = state.updateProxyId) {
+  const hasPool = Boolean(state.capabilities?.proxy_pool);
+  if (proxyId === 'direct') return '仅直连 GitHub';
+  if (proxyId === 'custom') {
+    const u = (state.updateCustomProxy || '').trim();
+    return u ? `自定义代理 (${u})` : '自定义代理（未填写地址）';
+  }
+  if (proxyId === 'auto' || !proxyId) {
+    return hasPool ? '自动（直连优先，失败走代理池）' : '自动（直连优先）';
+  }
+  const activeProxyNode = hasPool ? state.relays.nodes.find((n) => n.id === proxyId) : null;
+  if (activeProxyNode) return `代理池：${activeProxyNode.name}`;
+  return hasPool ? '自动（直连优先，失败走代理池）' : '原代理池节点（未安装插件，回退直连）';
+}
+
+function renderDownloadChannelCustomRow() {
+  if (state.updateProxyId !== 'custom') return '';
+  return `
+    <div class="setting-custom-proxy-row">
+      <div class="inline-action-row">
+        <input
+          id="updateCustomProxyInput"
+          value="${escapeHtml(state.updateCustomProxy || '')}"
+          placeholder="填写下载专用代理，如 http://127.0.0.1:7897 或 socks5://127.0.0.1:7897"
+          onkeydown="if(event.key==='Enter') saveSettingsCustomProxy()"
+        />
+        <button type="button" class="btn btn-sm" id="btnTestUpdateCustomProxy" onclick="testSettingsCustomProxy()">测试连接</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="saveSettingsCustomProxy()">保存地址</button>
+      </div>
+      <div id="updateCustomProxyTestRes" style="display:none;"></div>
+    </div>
+  `;
+}
+
+async function saveSettingsCustomProxy() {
+  const inp = document.getElementById('updateCustomProxyInput');
+  const val = (inp?.value || '').trim();
+  state.updateCustomProxy = val;
+  await updateSettingLive('update_custom_proxy', val);
+}
+
+async function testSettingsCustomProxy() {
+  const val = (document.getElementById('updateCustomProxyInput')?.value || '').trim();
+  const btn = document.getElementById('btnTestUpdateCustomProxy');
+  const box = document.getElementById('updateCustomProxyTestRes');
+  if (!val) {
+    toast('请先填写自定义代理地址');
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner spinner-sm"></span> 测试中...';
+  }
+  if (box) {
+    box.style.display = 'flex';
+    box.className = 'proxy-probe-result';
+    box.innerHTML = '<span style="display:inline-flex;align-items:center;gap:6px;"><span class="spinner spinner-sm"></span><span>正在探测下载代理出口...</span></span>';
+  }
+  try {
+    const data = await api('POST', '/api/relays/test-url', { custom_proxy: val, timeout: 8 });
+    const r = data.result;
+    if (r && r.healthy) {
+      box.className = 'proxy-probe-result ok';
+      box.textContent = `✓ 连接通畅 · ${r.latency_ms}ms · IP: ${r.exit_ip || '-'} · ${r.region || '-'}`;
+    } else {
+      box.className = 'proxy-probe-result err';
+      box.textContent = `✕ 连接失败：${r?.error || '代理不可达'}`;
+    }
+  } catch (err) {
+    if (box) {
+      box.className = 'proxy-probe-result err';
+      box.textContent = `✕ 测试失败：${err.message}`;
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '测试连接';
+    }
+  }
+}
+
+function renderSettingsModal() {
+  const body = document.getElementById('settingsModalBody');
+  const eng = state.engines.find((e) => e.engine_id === 'fingerprint-chromium') || state.engines[0];
+  const embRunning = (state.embedded.running_ids || []).length;
+  const bgCount = Math.max(0, embRunning - (state.embedded.active_profile_id ? 1 : 0));
+  const pinEnabled = Boolean(state.pinLock?.enabled);
+
+  let pinSubPanel = '';
+  if (state.pinFormMode === 'set') {
+    pinSubPanel = `
+      <div style="padding:12px 14px;background:var(--bg-elevated);border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+        <div class="form-grid">
+          ${
+            pinEnabled
+              ? `<div class="form-field"><label>当前 PIN 密码</label><input id="pinOld" type="password" inputmode="numeric" maxlength="8" placeholder="输入旧密码" /></div>`
+              : ''
+          }
+          <div class="form-field">
+            <label>${pinEnabled ? '新 PIN 密码（4–8 位数字）' : '设置 PIN 密码（4–8 位数字）'}</label>
+            <input id="pinNew" type="password" inputmode="numeric" maxlength="8" placeholder="例如 4–8 位数字" />
+          </div>
+          <div class="form-field">
+            <label>确认 PIN 密码</label>
+            <input id="pinConfirm" type="password" inputmode="numeric" maxlength="8" placeholder="再次输入确认" />
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button class="btn btn-xs" onclick="state.pinFormMode='none';renderSettingsModal()">取消</button>
+          <button class="btn btn-primary btn-xs" onclick="submitSetPin()">确认保存 PIN</button>
+        </div>
+      </div>
+    `;
+  } else if (state.pinFormMode === 'disable') {
+    pinSubPanel = `
+      <div style="padding:12px 14px;background:var(--bg-elevated);border-top:1px solid var(--border);display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div class="form-field" style="flex:1;min-width:180px;">
+          <label>输入当前 PIN 密码以关闭隐私锁</label>
+          <input id="pinDisableCur" type="password" inputmode="numeric" maxlength="8" placeholder="输入当前 PIN" />
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-xs" onclick="state.pinFormMode='none';renderSettingsModal()">取消</button>
+          <button class="btn btn-danger btn-xs" onclick="submitDisablePin()">确认关闭</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const closeActionDescMap = {
+    tray: '点击右上角 × 收进右下角系统托盘并自动休眠后台容器，双击托盘随时恢复，右键托盘可彻底退出。',
+    taskbar: '点击右上角 × 最小化到 Windows 任务栏并休眠后台容器，点击任务栏图标一键恢复。',
+    exit: '点击右上角 × 直接退出 PrismDock 并安全关闭内置容器与本地服务。',
+  };
+  const closeDesc = closeActionDescMap[state.closeAction] || closeActionDescMap.tray;
+
+  const u = state.updater || {};
+  const isCheckingUpd = state.checkingUpdate || u.state === 'checking';
+  const modeLabelMap = {
+    installed: '安装版 (Setup)',
+    portable: '绿色便携版 (Portable)',
+    source: '源码开发版',
+  };
+  const modeLabel = modeLabelMap[u.install_mode] || '桌面版';
+
+  let updateDetailHtml = '';
+  if (u.state === 'error' && u.error) {
+    updateDetailHtml = `
+      <div class="update-panel-detail">
+        <div class="notice-bar err" style="margin:0;">✕ ${escapeHtml(u.error)}</div>
+        <div class="setting-desc">提示：若直连 GitHub 超时，可在上方「下载与在线更新网络通道」保持「自动」或指定一条可用代理出口后重试。</div>
+      </div>
+    `;
+  } else if (u.state === 'up_to_date' && u.last_checked_at) {
+    updateDetailHtml = `
+      <div class="update-panel-detail">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;">
+          <span style="color:var(--green);font-weight:600;">✓ ${escapeHtml(u.message || `当前已是最新版本 v${state.version}`)}</span>
+          <span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">检查于 ${escapeHtml(formatUtcShort(u.last_checked_at))}</span>
+        </div>
+      </div>
+    `;
+  } else if (u.has_update || u.state === 'downloading' || u.state === 'ready' || u.state === 'applying') {
+    const kindLabel = u.asset_kind === 'setup' ? '安装引导包 (.exe)' : u.asset_kind === 'portable' ? '绿色便携包 (.zip)' : '更新包';
+    const shaBadge =
+      u.sha256_verified === true
+        ? '<span class="meta-tag ok">SHA-256 已校验</span>'
+        : u.sha256
+          ? '<span class="meta-tag">下载完成</span>'
+          : '';
+    const notesBlock = u.release_notes
+      ? `<div class="update-notes-box">${escapeHtml(u.release_notes)}</div>`
+      : '';
+
+    let progressAndActions = '';
+    if (u.state === 'downloading') {
+      const pct = Math.max(0, Math.min(100, Number(u.percent || 0)));
+      const spd = formatSpeed(u.speed_bps);
+      const routeSuffix = u.route_used ? ` (${u.route_used})` : '';
+      const statsText = `${formatBytesMb(u.downloaded_bytes)} / ${formatBytesMb(u.total_bytes)} · ${pct.toFixed(1)}%${spd ? ` · ${spd}` : ''}`;
+      progressAndActions = `
+        <div class="update-progress-track">
+          <div id="updProgressFill" class="update-progress-fill" style="width:${pct}%;"></div>
+        </div>
+        <div class="update-meta-row">
+          <span id="updProgressLabel">正在下载 ${escapeHtml(u.asset_name || '')}${escapeHtml(routeSuffix)}</span>
+          <span id="updProgressStats">${escapeHtml(statsText)}</span>
+        </div>
+        <div class="update-actions-row">
+          <span style="font-size:11px;color:var(--text-muted);">下载完成后自动校验完整性，不会影响 data/ 目录下的任何账号数据。</span>
+          <button id="btnCancelUpdate" class="btn btn-xs btn-danger" onclick="cancelUpdateDownload()">取消下载</button>
+        </div>
+      `;
+    } else if (u.state === 'applying') {
+      progressAndActions = `
+        <div class="probe-banner" style="margin:0;">
+          <span class="spinner"></span>
+          <span>${escapeHtml(u.message || '正在应用更新并自动重启 PrismDock...')}</span>
+        </div>
+      `;
+    } else if (u.state === 'ready') {
+      progressAndActions = `
+        <div style="font-size:11.6px;color:var(--green);">${escapeHtml(u.message || '更新包已就绪')}</div>
+        <div class="update-actions-row">
+          <span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">${escapeHtml(u.asset_name || '')} · ${formatBytesMb(u.asset_size)}</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-sm" onclick="openUpdatesFolder()">📂 查看更新包</button>
+            ${
+              u.install_mode === 'source'
+                ? `<button class="btn btn-primary btn-sm" onclick="openReleasePage()">🔗 前往 GitHub Release</button>`
+                : `<button class="btn btn-primary btn-sm" onclick="applyDownloadedUpdate()">🚀 重启并安装更新</button>`
+            }
+          </div>
+        </div>
+      `;
+    } else {
+      const hasAsset = Boolean(u.asset_url && u.asset_name);
+      const hasSetup = Boolean(u.all_assets?.setup);
+      const hasPortable = Boolean(u.all_assets?.portable);
+      const altBtn =
+        u.install_mode === 'source' && hasSetup && hasPortable
+          ? `<button class="btn btn-sm" onclick="startUpdateDownload('setup')">⬇ 下载安装版 EXE</button>`
+          : '';
+      progressAndActions = `
+        <div class="update-actions-row">
+          <span style="font-size:11px;color:var(--text-muted);">
+            ${
+              hasAsset
+                ? `自动匹配 ${kindLabel}：<code>${escapeHtml(u.asset_name)}</code>（${formatBytesMb(u.asset_size)}）`
+                : '该 Release 暂未附带 Windows 预编译安装包，请前往 GitHub 页面查看。'
+            }
+          </span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${altBtn}
+            ${
+              hasAsset
+                ? `<button class="btn btn-primary btn-sm" onclick="startUpdateDownload()">⬇ 立即下载更新</button>`
+                : `<button class="btn btn-primary btn-sm" onclick="openReleasePage()">🔗 前往 GitHub 下载</button>`
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    updateDetailHtml = `
+      <div class="update-panel-detail">
+        <div class="update-panel-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:12.8px;">🎉 发现新版本 v${escapeHtml(u.latest_version || '')}</strong>
+            <span class="meta-tag ok">${escapeHtml(u.release_name || `v${u.latest_version}`)}</span>
+            ${shaBadge}
+          </div>
+          ${u.published_at ? `<span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">发布于 ${escapeHtml(formatUtcShort(u.published_at))}</span>` : ''}
+        </div>
+        ${notesBlock}
+        ${progressAndActions}
+      </div>
+    `;
+  }
+
+  const hasPool = Boolean(state.capabilities?.proxy_pool);
+  const activeChannelLabel = getActiveDownloadChannelLabel(state.updateProxyId);
+  const isCustomOrBuiltIn = ['auto', 'direct', 'custom'].includes(state.updateProxyId);
+  const hasSavedPoolChoice = hasPool && state.relays.nodes.some((n) => n.id === state.updateProxyId);
+  const orphanPoolOpt =
+    !isCustomOrBuiltIn && !hasSavedPoolChoice && state.updateProxyId
+      ? `<option value="${escapeHtml(state.updateProxyId)}" selected>⚠ 原代理池节点（需安装代理池插件，当前回退直连）</option>`
+      : '';
+
+  const updateProxyOptions = [
+    `<option value="auto" ${state.updateProxyId === 'auto' ? 'selected' : ''}>${hasPool ? '自动（直连优先，失败自动走代理池）' : '自动（直连优先）'}</option>`,
+    `<option value="direct" ${state.updateProxyId === 'direct' ? 'selected' : ''}>仅直连 GitHub</option>`,
+    `<option value="custom" ${state.updateProxyId === 'custom' ? 'selected' : ''}>自定义代理地址（手动填写）</option>`,
+    orphanPoolOpt,
+    ...(hasPool
+      ? state.relays.nodes.map(
+          (n) =>
+            `<option value="${escapeHtml(n.id)}" ${state.updateProxyId === n.id ? 'selected' : ''}>代理池：${escapeHtml(n.name)} (${escapeHtml(n.url)})</option>`
+        )
+      : []),
+  ].join('');
+
+  body.innerHTML = `
+    <div class="settings-group">
+      <div class="settings-group-title">并发防风控与后台保活</div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">同出口 / 同网络最大并发数</div>
+          <div class="setting-desc">共用同一出口 IP（或未绑代理）的账号受此限制，防止同 IP 多开关联风控；绑定了不同独立出口的账号互不冲突。</div>
+        </div>
+        <div class="setting-ctrl">
+          <select onchange="updateSettingLive('same_network_max_concurrent', parseInt(this.value, 10))">
+            <option value="1" ${state.sameNetworkMax === 1 ? 'selected' : ''}>仅当前 1 个（最稳妥）</option>
+            <option value="2" ${state.sameNetworkMax === 2 ? 'selected' : ''}>最多 2 个</option>
+            <option value="3" ${state.sameNetworkMax === 3 ? 'selected' : ''}>最多 3 个</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">全局最大同时活跃会话数</div>
+          <div class="setting-desc">所有不同独立出口账号合计的同时运行上限，兼顾多号秒切与本机内存占用。</div>
+        </div>
+        <div class="setting-ctrl">
+          <select onchange="updateSettingLive('max_concurrent', parseInt(this.value, 10))">
+            ${[1, 2, 3, 4, 6, 8]
+              .map((n) => `<option value="${n}" ${state.maxConcurrent === n ? 'selected' : ''}>最多 ${n} 个会话</option>`)
+              .join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">后台账号静默休眠（降低风控 & 省内存）</div>
+          <div class="setting-desc">切走或返回管理台后，自动调用 WebView2 原生休眠暂停隐藏账号的后台心跳与定时器；切回时无感秒恢复。</div>
+        </div>
+        <div class="setting-ctrl">
+          <div class="switch ${state.bgSuspendEnabled ? 'on' : ''}" onclick="updateSettingLive('bg_suspend_enabled', ${!state.bgSuspendEnabled})"></div>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">立即释放后台内存</div>
+          <div class="setting-desc">立即卸载所有非当前展示的后台内置容器（当前后台常驻 ${bgCount} 个），登录态与 Cookie 完整保留在磁盘。</div>
+        </div>
+        <div class="setting-ctrl">
+          <button class="btn btn-sm" onclick="releaseBackgroundMemory()" ${bgCount === 0 ? 'disabled' : ''}>⚡ 释放后台 (${bgCount})</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-group">
+      <div class="settings-group-title">窗口、托盘与隐私安全</div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">点击关闭按钮（×）时</div>
+          <div class="setting-desc">${escapeHtml(closeDesc)}</div>
+        </div>
+        <div class="setting-ctrl">
+          <select onchange="updateSettingLive('close_action', this.value)">
+            <option value="tray" ${state.closeAction === 'tray' ? 'selected' : ''}>最小化到系统托盘</option>
+            <option value="taskbar" ${state.closeAction === 'taskbar' ? 'selected' : ''}>最小化到任务栏</option>
+            <option value="exit" ${state.closeAction === 'exit' ? 'selected' : ''}>直接关闭程序</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">打开内置浏览器时固定展开右侧插件抽屉</div>
+          <div class="setting-desc">开启后，进入内置单窗浏览器时右侧插件抽屉将自动固定展开（随时也可点顶部「插件抽屉」或按 Alt+P 收起/展开）。</div>
+        </div>
+        <div class="setting-ctrl">
+          <div class="switch ${state.embeddedDrawerPinned ? 'on' : ''}" onclick="updateSettingLive('embedded_drawer_pinned', ${!state.embeddedDrawerPinned})"></div>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">界面主题</div>
+          <div class="setting-desc">跟随 Windows 系统外观，或手动固定浅色 / 深色模式（顶栏与悬浮卡片实时联动）。</div>
+        </div>
+        <div class="setting-ctrl">
+          <select onchange="setThemePreference(this.value)">
+            <option value="system" ${state.themePref === 'system' ? 'selected' : ''}>跟随系统</option>
+            <option value="light" ${state.themePref === 'light' ? 'selected' : ''}>浅色模式</option>
+            <option value="dark" ${state.themePref === 'dark' ? 'selected' : ''}>深色模式</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">应用隐私锁（PIN 密码） ${pinEnabled ? '<span class="meta-tag ok">已开启</span>' : ''}</div>
+          <div class="setting-desc">设置 4–8 位本地数字密码（PBKDF2 加密哈希，零明文），离开电脑时一键锁屏保护多账号工作台。</div>
+        </div>
+        <div class="setting-ctrl">
+          ${
+            pinEnabled
+              ? `<button class="btn btn-sm" onclick="lockWorkspaceNow()">🔒 立即锁屏</button>
+                 <button class="btn btn-sm" onclick="state.pinFormMode='set';renderSettingsModal()">修改 PIN</button>
+                 <button class="btn btn-danger btn-sm" onclick="state.pinFormMode='disable';renderSettingsModal()">关闭</button>`
+              : `<button class="btn btn-sm" onclick="state.pinFormMode='set';renderSettingsModal()">🔐 设置 PIN</button>`
+          }
+        </div>
+      </div>
+      ${pinSubPanel}
+    </div>
+
+    <div class="settings-group" id="settingsDownloadNetworkSection">
+      <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span>下载与在线更新网络通道</span>
+        <span class="meta-tag">在线更新 · 内核安装 · 扩展下载共用</span>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">全局下载网络通道</div>
+          <div class="setting-desc">
+            检查与下载 PrismDock 在线更新、一键在线安装独立防指纹浏览器内核以及在线插件市场统一复用此出口；支持直连、自定义代理${hasPool ? '或直接选择代理池节点' : '（安装「代理配置与巡检」插件后还可直接选用代理池节点）'}。
+          </div>
+        </div>
+        <div class="setting-ctrl">
+          <select id="updateProxySelect" style="max-width:250px;" onchange="updateSettingLive('update_proxy_id', this.value)">
+            ${updateProxyOptions}
+          </select>
+        </div>
+      </div>
+      ${renderDownloadChannelCustomRow()}
+    </div>
+
+    <div class="settings-group" id="settingsUpdateSection">
+      <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span>在线更新与开源版本</span>
+        <span style="display:inline-flex;align-items:center;gap:6px;font-weight:500;">
+          <span class="meta-tag">v${escapeHtml(state.version || u.current_version || '1.0.0')}</span>
+          <span class="meta-tag">${escapeHtml(modeLabel)}</span>
+        </span>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">检查 GitHub 开源仓库新版本</div>
+          <div class="setting-desc">
+            开源仓库：<code>github.com/${escapeHtml(u.repo || 'silestar/prism-dock')}</code> · 升级过程自动跳过 <code>data/</code> 与配置目录，账号与登录态 100% 保留。
+          </div>
+        </div>
+        <div class="setting-ctrl">
+          <button class="btn btn-sm" onclick="openReleasePage()" title="在浏览器打开 GitHub Releases 页面">🔗 Releases</button>
+          <button class="btn btn-primary btn-sm" ${isCheckingUpd || u.state === 'downloading' || u.state === 'applying' ? 'disabled' : ''} onclick="checkForUpdates(false)">
+            ${isCheckingUpd ? '<span class="spinner spinner-sm"></span> 检查中...' : '🔄 检查更新'}
+          </button>
+        </div>
+      </div>
+      ${updateDetailHtml}
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">启动时自动检查新版本</div>
+          <div class="setting-desc">应用启动后静默检测一次 GitHub Releases，不阻塞启动；若有新版本将在顶部显示提醒徽章。</div>
+        </div>
+        <div class="setting-ctrl">
+          <div class="switch ${state.autoCheckUpdate ? 'on' : ''}" onclick="updateSettingLive('auto_check_update', ${!state.autoCheckUpdate})"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-group">
+      <div class="settings-group-title">本地存储与内核维护</div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">一键全量安全瘦身缓存</div>
+          <div class="setting-desc">清理所有离线身份的可再生缓存（当前可释放约 <strong>${state.totalReclaimableMb} MB</strong>），100% 不碰 Cookie 与登录态。</div>
+        </div>
+        <div class="setting-ctrl">
+          <button class="btn btn-sm" onclick="pruneAllIdleCaches()">🧹 立即瘦身</button>
+        </div>
+      </div>
+
+      <div class="setting-row" id="settingsEngineSection">
+        <div class="setting-info">
+          <div class="setting-title">
+            独立防指纹浏览器内核
+            <span class="meta-tag ${eng?.available ? 'ok' : 'err'}">${eng?.available ? '已安装' : '未就绪'}</span>
+            <span class="meta-tag" id="engineChannelBadge" title="复用上方「全局下载网络通道」">🌐 ${escapeHtml(activeChannelLabel)}</span>
+          </div>
+          <div class="setting-desc" style="font-family:var(--font-mono);font-size:10.8px;word-break:break-all;">${escapeHtml(eng?.executable_path || '未检测到 chrome.exe（仅使用内置单窗模式可不安装；如需独立防指纹浏览器可一键在线安装约 120 MB，复用上方下载网络通道）')}</div>
+        </div>
+        <div class="setting-ctrl">
+          ${
+            ['resolving', 'downloading', 'extracting'].includes(state.engineInstaller?.state)
+              ? `<button class="btn btn-sm" disabled><span class="spinner spinner-sm"></span> ${state.engineInstaller.state === 'extracting' ? '解压中...' : '安装中...'}</button>`
+              : eng?.available
+                ? `<button class="btn btn-sm" onclick="promptBindLocalEngine()" title="更换为本机已有的 chrome.exe">📂 更换路径</button>
+                   <button class="btn btn-danger btn-sm" onclick="closeAllSessions()">⏹ 关闭全部会话</button>`
+                : `<button class="btn btn-sm" onclick="promptBindLocalEngine()" title="如果本机已有 fingerprint-chromium，可直接指定路径">📂 绑定已有</button>
+                   <button class="btn btn-primary btn-sm" onclick="startEngineInstall()">⬇ 一键在线安装</button>`
+          }
+        </div>
+      </div>
+      ${renderEngineInstallerDetail()}
+    </div>
+  `;
+}
+
+function renderEngineInstallerDetail() {
+  const ei = state.engineInstaller || {};
+  if (ei.state === 'resolving' || ei.state === 'downloading' || ei.state === 'extracting') {
+    const pct = Math.max(0, Math.min(100, Number(ei.percent || 0)));
+    const spd = formatSpeed(ei.speed_bps);
+    const metaRight =
+      ei.state === 'extracting'
+        ? '正在解压初始化...'
+        : ei.total_bytes > 0
+          ? `${formatBytesMb(ei.downloaded_bytes)} / ${formatBytesMb(ei.total_bytes)} · ${pct.toFixed(1)}%${spd ? ` · ${spd}` : ''}`
+          : `${formatBytesMb(ei.downloaded_bytes)}${spd ? ` · ${spd}` : ''}`;
+    const labelText = `${ei.message || `正在安装 fingerprint-chromium ${ei.version || ''}`}${ei.route_used ? ` (${ei.route_used})` : ''}`;
+    return `
+      <div class="update-panel-detail">
+        <div class="update-progress-track">
+          <div id="engProgressFill" class="update-progress-fill" style="width:${pct}%;"></div>
+        </div>
+        <div class="update-meta-row">
+          <span id="engProgressLabel">${escapeHtml(labelText)}</span>
+          <span id="engProgressStats">${escapeHtml(metaRight)}</span>
+        </div>
+        <div class="update-actions-row">
+          <span style="font-size:11px;color:var(--text-muted);">安装至程序同级 <code>engines/</code> 目录，完成后自动清理压缩包且无需重启 PrismDock。</span>
+          ${ei.state !== 'extracting' ? '<button id="btnCancelEngine" class="btn btn-xs btn-danger" onclick="cancelEngineInstall()">取消下载</button>' : ''}
+        </div>
+      </div>
+    `;
+  }
+  if (ei.state === 'error' && ei.error) {
+    return `
+      <div class="update-panel-detail">
+        <div class="notice-bar err" style="margin:0;">✕ ${escapeHtml(ei.error)}</div>
+        <div class="setting-desc">提示：若直连 GitHub 较慢或超时，可在上方「下载与在线更新网络通道」中选择一条可用代理后再点重试。</div>
+      </div>
+    `;
+  }
+  return '';
+}
+
+function patchUpdaterProgressDom(u) {
+  const fill = document.getElementById('updProgressFill');
+  const label = document.getElementById('updProgressLabel');
+  const stats = document.getElementById('updProgressStats');
+  if (!fill || !label || !stats) return false;
+  const pct = Math.max(0, Math.min(100, Number(u.percent || 0)));
+  const spd = formatSpeed(u.speed_bps);
+  const routeSuffix = u.route_used ? ` (${u.route_used})` : '';
+  fill.style.width = `${pct}%`;
+  label.textContent = `正在下载 ${u.asset_name || ''}${routeSuffix}`;
+  stats.textContent = `${formatBytesMb(u.downloaded_bytes)} / ${formatBytesMb(u.total_bytes)} · ${pct.toFixed(1)}%${spd ? ` · ${spd}` : ''}`;
+  return true;
+}
+
+function patchEngineProgressDom(ei) {
+  const fill = document.getElementById('engProgressFill');
+  const label = document.getElementById('engProgressLabel');
+  const stats = document.getElementById('engProgressStats');
+  if (!fill || !label || !stats) return false;
+  const pct = Math.max(0, Math.min(100, Number(ei.percent || 0)));
+  const spd = formatSpeed(ei.speed_bps);
+  const metaRight =
+    ei.state === 'extracting'
+      ? '正在解压初始化...'
+      : ei.total_bytes > 0
+        ? `${formatBytesMb(ei.downloaded_bytes)} / ${formatBytesMb(ei.total_bytes)} · ${pct.toFixed(1)}%${spd ? ` · ${spd}` : ''}`
+        : `${formatBytesMb(ei.downloaded_bytes)}${spd ? ` · ${spd}` : ''}`;
+  fill.style.width = `${pct}%`;
+  label.textContent = `${ei.message || `正在安装 fingerprint-chromium ${ei.version || ''}`}${ei.route_used ? ` (${ei.route_used})` : ''}`;
+  stats.textContent = metaRight;
+  return true;
+}
+
+function ensureEngineInstallPolling() {
+  if (state.enginePollTimer) return;
+  state.enginePollTimer = setInterval(async () => {
+    if (state.enginePollInFlight) return;
+    state.enginePollInFlight = true;
+    try {
+      const prevState = state.engineInstaller?.state;
+      const st = await api('GET', '/api/engines/install/status');
+      if (!state.enginePollTimer) return;
+      state.engineInstaller = st;
+      const modalOpen = document.getElementById('settingsModal')?.classList.contains('open');
+      const inProgress = ['resolving', 'downloading', 'extracting'].includes(st.state);
+      if (modalOpen) {
+        if (inProgress && st.state === prevState) {
+          if (!patchEngineProgressDom(st)) {
+            renderSettingsModal();
+          }
+        } else {
+          renderSettingsModal();
+        }
+      }
+      if (!inProgress) {
+        clearInterval(state.enginePollTimer);
+        state.enginePollTimer = null;
+        if (st.state === 'installed') {
+          toast(`✅ ${st.message || '独立防指纹浏览器内核安装完成！'}`);
+          await refreshBootstrap(true);
+          if (document.getElementById('settingsModal')?.classList.contains('open')) {
+            renderSettingsModal();
+          }
+        } else if (st.state === 'error' && st.error) {
+          toast(`内核安装失败: ${st.error}`);
+        }
+      }
+    } catch {
+      clearInterval(state.enginePollTimer);
+      state.enginePollTimer = null;
+    } finally {
+      state.enginePollInFlight = false;
+    }
+  }, 500);
+}
+
+async function startEngineInstall() {
+  try {
+    const st = await api('POST', '/api/engines/install', {});
+    state.engineInstaller = st;
+    if (document.getElementById('settingsModal')?.classList.contains('open')) {
+      renderSettingsModal();
+    }
+    ensureEngineInstallPolling();
+    toast('⬇ 开始在线下载独立防指纹浏览器内核 (v148.0.7778.215)...');
+  } catch (err) {
+    toast(`启动安装失败: ${err.message}`);
+  }
+}
+
+async function cancelEngineInstall() {
+  if (state.cancellingEngine) return;
+  state.cancellingEngine = true;
+  const btn = document.getElementById('btnCancelEngine');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner spinner-sm"></span> 取消中...';
+  }
+  if (state.enginePollTimer) {
+    clearInterval(state.enginePollTimer);
+    state.enginePollTimer = null;
+  }
+  try {
+    const st = await api('POST', '/api/engines/install/cancel', {});
+    state.engineInstaller = st;
+    if (document.getElementById('settingsModal')?.classList.contains('open')) {
+      renderSettingsModal();
+    }
+    toast('已取消内核下载');
+  } catch (err) {
+    toast(`取消失败: ${err.message}`);
+  } finally {
+    state.cancellingEngine = false;
+  }
+}
+
+async function promptBindLocalEngine() {
+  const path = prompt('请输入本机已有的 chrome.exe 完整路径（或所在文件夹路径）：');
+  if (!path || !path.trim()) return;
+  try {
+    const st = await api('POST', '/api/engines/register-path', { path: path.trim() });
+    state.engineInstaller = st;
+    toast(`✅ ${st.message || '已绑定本地内核'}`);
+    await refreshBootstrap(true);
+    renderSettingsModal();
+  } catch (err) {
+    toast(`绑定失败: ${err.message}`);
+  }
+}
+
+// ---------------- Online Updater Actions ----------------
+
+function ensureUpdaterPolling() {
+  if (state.updaterPollTimer) return;
+  state.updaterPollTimer = setInterval(async () => {
+    if (state.updaterPollInFlight) return;
+    state.updaterPollInFlight = true;
+    try {
+      const prevState = state.updater?.state;
+      const st = await api('GET', '/api/updater/status');
+      if (!state.updaterPollTimer) return;
+      state.updater = st;
+      const modalOpen = document.getElementById('settingsModal')?.classList.contains('open');
+      if (st.state !== prevState) {
+        renderHeaderStatus();
+      }
+      if (modalOpen) {
+        if (st.state === 'downloading' && prevState === 'downloading') {
+          if (!patchUpdaterProgressDom(st)) {
+            renderSettingsModal();
+          }
+        } else {
+          renderSettingsModal();
+        }
+      }
+      if (st.state !== 'downloading') {
+        clearInterval(state.updaterPollTimer);
+        state.updaterPollTimer = null;
+        if (st.state === 'ready') {
+          toast(`✅ PrismDock v${st.latest_version} 更新包已下载完成！`);
+        } else if (st.state === 'error' && st.error) {
+          toast(`更新下载失败: ${st.error}`);
+        }
+      }
+    } catch {
+      clearInterval(state.updaterPollTimer);
+      state.updaterPollTimer = null;
+    } finally {
+      state.updaterPollInFlight = false;
+    }
+  }, 500);
+}
+
+async function openSettingsToUpdater() {
+  await openModal('settingsModal');
+  requestAnimationFrame(() => {
+    document.getElementById('settingsUpdateSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+}
+
+async function openSettingsToEngine() {
+  await openModal('settingsModal');
+  requestAnimationFrame(() => {
+    document.getElementById('settingsEngineSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+}
+
+async function checkForUpdates(silent = false) {
+  if (state.checkingUpdate) return;
+  state.checkingUpdate = true;
+  if (document.getElementById('settingsModal')?.classList.contains('open')) {
+    renderSettingsModal();
+  }
+  try {
+    const st = await api('POST', '/api/updater/check', { timeout: 8 });
+    state.updater = st;
+    renderHeaderStatus();
+    if (!silent) {
+      if (st.state === 'error') {
+        toast(`检查更新失败: ${st.error || '网络异常'}`);
+      } else if (st.has_update) {
+        toast(`🎉 发现新版本 v${st.latest_version}！`);
+      } else {
+        toast(`✓ ${st.message || `当前已是最新版本 v${state.version}`}`);
+      }
+    } else if (st.has_update) {
+      addLog('ok', `发现新版本 PrismDock v${st.latest_version}（可在系统设置中在线升级）`);
+    }
+  } catch (err) {
+    if (!silent) toast(`检查更新失败: ${err.message}`);
+  } finally {
+    state.checkingUpdate = false;
+    if (document.getElementById('settingsModal')?.classList.contains('open')) {
+      renderSettingsModal();
+    }
+  }
+}
+
+async function startUpdateDownload(kind = null) {
+  try {
+    const payload = kind ? { kind } : {};
+    const st = await api('POST', '/api/updater/download', payload);
+    state.updater = st;
+    renderHeaderStatus();
+    if (document.getElementById('settingsModal')?.classList.contains('open')) {
+      renderSettingsModal();
+    }
+    if (st.state === 'downloading') {
+      ensureUpdaterPolling();
+    }
+  } catch (err) {
+    toast(`启动下载失败: ${err.message}`);
+  }
+}
+
+async function cancelUpdateDownload() {
+  if (state.cancellingUpdate) return;
+  state.cancellingUpdate = true;
+  const btn = document.getElementById('btnCancelUpdate');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner spinner-sm"></span> 取消中...';
+  }
+  if (state.updaterPollTimer) {
+    clearInterval(state.updaterPollTimer);
+    state.updaterPollTimer = null;
+  }
+  try {
+    const st = await api('POST', '/api/updater/cancel', {});
+    state.updater = st;
+    renderHeaderStatus();
+    if (document.getElementById('settingsModal')?.classList.contains('open')) {
+      renderSettingsModal();
+    }
+    toast('已取消下载更新');
+  } catch (err) {
+    toast(`取消失败: ${err.message}`);
+  } finally {
+    state.cancellingUpdate = false;
+  }
+}
+
+async function applyDownloadedUpdate() {
+  const ver = state.updater?.latest_version || '';
+  if (!confirm(`确定立即关闭 PrismDock 并升级到 v${ver}？（你的账号数据、Cookie 和配置将 100% 保留，升级后自动重启）`)) {
+    return;
+  }
+  try {
+    const res = await api('POST', '/api/updater/apply', {});
+    if (res.restarting) {
+      if (state.updaterPollTimer) {
+        clearInterval(state.updaterPollTimer);
+        state.updaterPollTimer = null;
+      }
+      if (window.__bootstrapPollTimer) {
+        clearInterval(window.__bootstrapPollTimer);
+        window.__bootstrapPollTimer = null;
+      }
+      state.updater = {
+        ...state.updater,
+        state: 'applying',
+        message: res.message || '正在关闭并应用更新，完成后自动重启...',
+      };
+      if (document.getElementById('settingsModal')?.classList.contains('open')) {
+        renderSettingsModal();
+      }
+      toast(res.message || '正在应用更新...');
+      return;
+    }
+    toast(res.message || '更新包已准备就绪');
+  } catch (err) {
+    toast(`应用更新失败: ${err.message}`);
+  }
+}
+
+async function openReleasePage() {
+  try {
+    await api('POST', '/api/updater/open-release', {});
+  } catch (err) {
+    toast(`打开页面失败: ${err.message}`);
+  }
+}
+
+async function openUpdatesFolder() {
+  try {
+    await api('POST', '/api/updater/open-folder', {});
+  } catch (err) {
+    toast(`打开目录失败: ${err.message}`);
+  }
+}
+
+async function updateSettingLive(key, value) {
+  try {
+    await api('PUT', '/api/settings', { [key]: value });
+    if (key === 'update_proxy_id' || key === 'update_custom_proxy') {
+      if (key === 'update_proxy_id') state.updateProxyId = value;
+      if (key === 'update_custom_proxy') state.updateCustomProxy = value;
+      const badge = document.getElementById('engineChannelBadge');
+      if (badge) {
+        badge.textContent = `🌐 ${getActiveDownloadChannelLabel(state.updateProxyId)}`;
+      }
+      const isDownloading =
+        state.updater?.state === 'downloading' ||
+        ['resolving', 'downloading'].includes(state.engineInstaller?.state);
+      if (isDownloading) {
+        if (key === 'update_proxy_id') renderSettingsModal();
+        toast('✅ 下载与更新网络通道已切换（如需对当前下载立即生效，请点「取消下载」后重新下载）');
+        return;
+      }
+    }
+    await refreshBootstrap(true);
+    renderSettingsModal();
+    toast('✅ 设置已即时生效');
+  } catch (err) {
+    toast(`保存设置失败: ${err.message}`);
+  }
+}
+
+async function releaseBackgroundMemory() {
+  try {
+    const res = await api('POST', '/api/embedded/release-background', {});
+    toast(
+      res.released_count > 0
+        ? `⚡ 已释放 ${res.released_count} 个后台内置容器内存（登录态 100% 保留）`
+        : '当前没有隐藏的后台容器需要释放'
+    );
+    await refreshBootstrap(true);
+    renderSettingsModal();
+  } catch (err) {
+    toast(`释放失败: ${err.message}`);
+  }
+}
+
+async function pruneAllIdleCaches() {
+  try {
+    const res = await api('POST', '/api/storage/prune-all', {});
+    toast(`🧹 已瘦身 ${res.pruned_profiles} 个离线身份，共释放 ${res.freed_mb} MB（跳过 ${res.skipped_running} 个运行中会话）`);
+    await refreshBootstrap(true);
+    renderSettingsModal();
+  } catch (err) {
+    toast(`瘦身失败: ${err.message}`);
+  }
+}
+
+async function closeAllSessions() {
+  try {
+    const res = await api('POST', '/api/sessions/close-all', {});
+    toast(`⏹ 已关闭 ${res.closed} 个运行中会话`);
+    await refreshBootstrap(true);
+    if (document.getElementById('settingsModal')?.classList.contains('open')) {
+      renderSettingsModal();
+    }
+  } catch (err) {
+    toast(`操作失败: ${err.message}`);
+  }
+}
+
+// ---------------- PIN Privacy Lock ----------------
+
+function renderPinLockOverlay() {
+  const overlay = document.getElementById('pinLockOverlay');
+  if (!overlay) return;
+  const shouldShow = Boolean(state.pinLock?.enabled && state.pinLock?.locked);
+  const wasOpen = overlay.classList.contains('open');
+  overlay.classList.toggle('open', shouldShow);
+  if (shouldShow && !wasOpen) {
+    const inp = document.getElementById('pinUnlockInput');
+    const err = document.getElementById('pinUnlockError');
+    if (inp) {
+      inp.value = '';
+      setTimeout(() => inp.focus(), 60);
+    }
+    if (err) err.textContent = '';
+  }
+}
+
+async function submitSetPin() {
+  const oldPin = document.getElementById('pinOld')?.value.trim() || '';
+  const newPin = document.getElementById('pinNew')?.value.trim() || '';
+  const confirmPin = document.getElementById('pinConfirm')?.value.trim() || '';
+  if (!/^\d{4,8}$/.test(newPin)) {
+    toast('PIN 密码必须为 4–8 位纯数字');
+    return;
+  }
+  if (newPin !== confirmPin) {
+    toast('两次输入的 PIN 密码不一致');
+    return;
+  }
+  try {
+    await api('POST', '/api/pin/set', { new_pin: newPin, current_pin: oldPin });
+    state.pinFormMode = 'none';
+    toast('🔐 应用隐私锁 PIN 已保存');
+    await refreshBootstrap(true);
+    renderSettingsModal();
+  } catch (err) {
+    toast(`设置失败: ${err.message}`);
+  }
+}
+
+async function submitDisablePin() {
+  const cur = document.getElementById('pinDisableCur')?.value.trim() || '';
+  try {
+    await api('POST', '/api/pin/disable', { current_pin: cur });
+    state.pinFormMode = 'none';
+    toast('🔓 已关闭应用隐私锁');
+    await refreshBootstrap(true);
+    renderSettingsModal();
+  } catch (err) {
+    toast(`关闭失败: ${err.message}`);
+  }
+}
+
+async function lockWorkspaceNow() {
+  try {
+    state.restoreEmbeddedAfterModal = false;
+    document.querySelectorAll('.modal-backdrop.open').forEach((m) => m.classList.remove('open'));
+    const st = await api('POST', '/api/pin/lock', {});
+    state.pinLock = st;
+    renderPinLockOverlay();
+  } catch (err) {
+    toast(`锁屏失败: ${err.message}`);
+  }
+}
+
+async function unlockWorkspacePin() {
+  const inp = document.getElementById('pinUnlockInput');
+  const errEl = document.getElementById('pinUnlockError');
+  const pin = (inp?.value || '').trim();
+  if (!pin) {
+    if (errEl) errEl.textContent = '请输入 PIN 密码';
+    return;
+  }
+  try {
+    const res = await api('POST', '/api/pin/unlock', { pin });
+    state.pinLock = { enabled: res.enabled, locked: res.locked };
+    if (errEl) errEl.textContent = '';
+    if (inp) inp.value = '';
+    renderPinLockOverlay();
+    toast('🔓 已解锁 PrismDock 工作台');
+    await refreshBootstrap(true);
+  } catch (err) {
+    if (errEl) errEl.textContent = err.message || 'PIN 密码错误';
+    if (inp) {
+      inp.value = '';
+      inp.focus();
+    }
+  }
+}
+

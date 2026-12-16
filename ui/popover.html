@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PrismDock Quota Popover</title>
+  <script>
+    (() => {
+      try {
+        const pref = localStorage.getItem('prism_dock_theme') || 'system';
+        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', pref === 'system' ? (dark ? 'dark' : 'light') : pref);
+      } catch {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="popover-page">
+  <div class="pop-card" id="popCard">
+    <div class="pop-header">
+      <div class="pop-head-left">
+        <span class="emb-app-badge" id="popBadge">APP</span>
+        <span class="pop-title" id="popTitle">实时额度</span>
+        <span class="meta-tag" id="popPlan"></span>
+      </div>
+      <button class="pop-close-btn" onclick="closePopover()" title="关闭">✕</button>
+    </div>
+    <div class="pop-meters" id="popMeters">
+      <div class="pop-empty">进入应用后将自动被动同步实时额度</div>
+    </div>
+    <div class="pop-footer">
+      <span id="popSyncTime">等待同步</span>
+      <span id="popRelay" class="pop-relay"></span>
+    </div>
+  </div>
+  <script src="/popover.js"></script>
+</body>
+</html>
