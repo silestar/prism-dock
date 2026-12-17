@@ -59,8 +59,84 @@ function formatLocalReset(isoStr, precision = 'datetime') {
   return `${yPrefix}${m}月${day}日`;
 }
 
+function renderSwitcherPopover(data) {
+  const badgeEl = document.getElementById('popBadge');
+  const titleEl = document.getElementById('popTitle');
+  const planEl = document.getElementById('popPlan');
+  const metersEl = document.getElementById('popMeters');
+  const syncEl = document.getElementById('popSyncTime');
+  const relayEl = document.getElementById('popRelay');
+
+  const list = Array.isArray(data.embedded_profiles) ? [...data.embedded_profiles] : [];
+  badgeEl.textContent = '⚡ 秒切';
+  badgeEl.style.color = 'var(--accent-text)';
+  badgeEl.style.borderColor = 'var(--accent-border)';
+  badgeEl.style.background = 'var(--accent-soft)';
+  titleEl.textContent = '快速切换内置账号';
+  planEl.textContent = `${list.length} 个`;
+  planEl.style.display = 'inline-flex';
+
+  list.sort((a, b) => {
+    const ra = a.active ? 3 : a.running ? 2 : a.suspended ? 1 : 0;
+    const rb = b.active ? 3 : b.running ? 2 : b.suspended ? 1 : 0;
+    if (rb !== ra) return rb - ra;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+  });
+
+  if (list.length === 0) {
+    metersEl.innerHTML = '<div class="pop-empty">暂无内置单窗身份档案</div>';
+  } else {
+    metersEl.innerHTML = `
+      <div class="pop-switch-list">
+        ${list
+          .map((p) => {
+            const color = p.color || '#3b82f6';
+            const dotCls = p.active ? 'active' : p.running ? 'running' : '';
+            const stateHint = p.active
+              ? '<span class="pop-sw-cur">当前</span>'
+              : p.suspended
+                ? '<span class="pop-sw-sub">💤</span>'
+                : p.running
+                  ? '<span class="pop-sw-sub">●</span>'
+                  : '';
+            const quotaChip = p.pill_text
+              ? `<span class="pop-sw-quota tone-${escapePop(p.tone || 'muted')}">${escapePop(p.pill_text)}</span>`
+              : '';
+            const disabledAttr = p.app_plugin_missing ? 'disabled title="对应应用插件未安装"' : '';
+            return `
+              <button class="pop-sw-item ${p.active ? 'is-active' : ''}" ${disabledAttr} onclick="switchToProfile('${escapePop(p.id)}')">
+                <div class="pop-sw-row1">
+                  <span class="pop-sw-dot ${dotCls}"></span>
+                  <span class="pop-sw-badge" style="color:${escapePop(color)};border-color:${escapePop(color)}44;background:${escapePop(color)}18;">${escapePop(p.badge || 'WEB')}</span>
+                  <span class="pop-sw-name">${escapePop(p.name)}</span>
+                  ${stateHint}
+                </div>
+                ${quotaChip ? `<div class="pop-sw-row2">${quotaChip}</div>` : ''}
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+  syncEl.textContent = '点击即可秒切 · Alt+S 呼出';
+  relayEl.textContent = 'Esc 关闭';
+}
+
+async function switchToProfile(profileId) {
+  if (!profileId) return;
+  await closePopover();
+  try {
+    await popApi('POST', '/api/embedded/open', { profile_id: profileId, preflight: false });
+  } catch {}
+}
+
 function renderPopover(data) {
   if (data.theme) applyPopoverTheme(data.theme);
+  if (data.popover_mode === 'switcher') {
+    renderSwitcherPopover(data);
+    return;
+  }
   const prof = data.profile;
   const badgeEl = document.getElementById('popBadge');
   const titleEl = document.getElementById('popTitle');
@@ -153,6 +229,7 @@ async function refreshPopover() {
 window.refreshPopover = refreshPopover;
 
 async function closePopover() {
+  popChannel?.postMessage({ type: 'closed' });
   try {
     await popApi('POST', '/api/embedded/popover', { show: false });
   } catch {}

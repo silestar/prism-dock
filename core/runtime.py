@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from core.backup_manager import BackupManager
 from core.database import PrismDatabase
 from core.engine_adapter import EngineRegistry, SessionManager
 from core.engine_installer import EngineInstaller
@@ -51,6 +52,15 @@ class PrismRuntime:
         self.plugin_installer = PluginInstaller(self.paths, self.db, self.plugins, self.relays)
         self.skills = SkillEngine(self.paths, self.db)
         self.updater = UpdateManager(self.paths, self.db, self.relays, plugins=self.plugins)
+        self.backups = BackupManager(
+            self.paths,
+            self.db,
+            self.secrets,
+            self.profiles,
+            self.relays,
+            self.plugins,
+            self.plugin_installer,
+        )
 
     def get_close_action(self) -> str:
         """Resolve normalized window close behavior: 'tray' | 'taskbar' | 'exit'."""

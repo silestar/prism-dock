@@ -45,6 +45,7 @@ hiddenimports = [
     "cffi",
     "core",
     "core.api_server",
+    "core.backup_manager",
     "core.cookie_parser",
     "core.database",
     "core.engine_adapter",

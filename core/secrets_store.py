@@ -134,6 +134,21 @@ class SecretsVault:
     def list_keys(self) -> list[str]:
         return sorted(self._load_all().keys())
 
+    def export_all_plaintext(self) -> dict[str, str]:
+        """Return a shallow copy of all decrypted secrets (for encrypted backup export only)."""
+        return dict(self._load_all())
+
+    def merge_all_plaintext(self, items: dict[str, str], *, replace: bool = False) -> int:
+        """Import plaintext secrets into this machine's DPAPI vault (merge or replace)."""
+        clean = {str(k): str(v) for k, v in items.items() if str(k).strip()}
+        if replace:
+            self._save_all(clean)
+            return len(clean)
+        data = self._load_all()
+        data.update(clean)
+        self._save_all(data)
+        return len(clean)
+
     @staticmethod
     def mask(value: str | None) -> str:
         if not value:

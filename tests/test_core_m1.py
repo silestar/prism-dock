@@ -984,6 +984,183 @@ class TestPrismDockCoreM1(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_v120_record_quota_broadcasts_on_quota_recorded(self) -> None:
+        from core.runtime import PrismRuntime
+
+        rt = PrismRuntime(
+            repo_root=REPO_ROOT,
+            app_root=self.tmp_root / "qhook_app",
+            data_dir=self.tmp_root / "qhook_data",
+        )
+        rt.bootstrap(adopt_legacy=False)
+
+        # Install a listener plugin inside data/plugins/
+        pdir = rt.paths.data_plugins_dir / "quota_listener"
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "id": "quota-listener",
+                    "name": "Quota Listener",
+                    "version": "1.0.0",
+                    "target_app": "global",
+                    "kind": "extension",
+                    "entry": "plugin.py",
+                    "default_enabled": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (pdir / "plugin.py").write_text(
+            "from core.plugin_system import BasePlugin\n"
+            "class Listener(BasePlugin):\n"
+            "    def __init__(self, m):\n"
+            "        super().__init__(m)\n"
+            "        self.events = []\n"
+            "    def on_quota_recorded(self, snap):\n"
+            "        self.events.append(snap)\n"
+            "    def handle_action(self, action_id, payload, profile=None):\n"
+            "        return {'events': self.events}\n"
+            "def create_plugin(m): return Listener(m)\n",
+            encoding="utf-8",
+        )
+        rt.plugins.discover_and_load()
+
+        prof = rt.profiles.create_profile(name="Direct Quota Test", engine_id="webview2-embedded")
+        # Simulate an app plugin calling context.record_quota(snap) during manual offline refresh
+        rt.plugins._context.record_quota(
+            {
+                "profile_id": prof["id"],
+                "app_id": "alpha",
+                "plan_name": "Pro",
+                "remaining_pct": 88.5,
+            }
+        )
+        res = rt.plugins.dispatch_action("quota-listener", "get", {})
+        self.assertEqual(len(res["events"]), 1)
+        self.assertEqual(res["events"][0]["profile_id"], prof["id"])
+        self.assertEqual(res["events"][0]["remaining_pct"], 88.5)
+
+    def test_v120_encrypted_backup_aes256_gcm_tamper_and_cross_machine_restore(self) -> None:
+        from core.backup_manager import decrypt_backup_payload, encrypt_backup_payload
+        from core.runtime import PrismRuntime
+
+        # 1. Low-level envelope crypto + wrong password + 1-bit tamper rejection
+        blob = encrypt_backup_payload({"schema_version": 1, "hello": "prism"}, "StrongPass!2026")
+        hdr, data = decrypt_backup_payload(blob, "StrongPass!2026")
+        self.assertEqual(hdr["cipher"], "aes-256-gcm")
+        self.assertEqual(data["hello"], "prism")
+        with self.assertRaises(ValueError):
+            decrypt_backup_payload(blob, "WrongPass!2026")
+        tampered = bytearray(blob)
+        tampered[-1] ^= 0x01
+        with self.assertRaises(ValueError):
+            decrypt_backup_payload(bytes(tampered), "StrongPass!2026")
+
+        # 2. Full end-to-end backup on Machine A -> restore onto fresh Machine B
+        rt_a = PrismRuntime(
+            repo_root=REPO_ROOT,
+            app_root=self.tmp_root / "pc_a_app",
+            data_dir=self.tmp_root / "pc_a_data",
+        )
+        rt_a.bootstrap(adopt_legacy=False)
+        rt_a.pin_lock.set_pin("1357")
+        relay = rt_a.relays.save_node(name="美西-1", url="http://127.0.0.1:7902")
+        p1 = rt_a.profiles.create_profile(
+            name="主力账号",
+            email="main@example.com",
+            tags=["主力", "美西"],
+            engine_id="webview2-embedded",
+            home_url="https://demo.example.com",
+            relay_id=relay["id"],
+        )
+        rt_a.profiles.set_secret(p1["id"], "openapi_key", "sk-secret-abc123")
+        rt_a.secrets.set("plugin:demo-p:token", "tok_xyz")
+        rt_a.skills.save_user_skill(
+            trigger="/brief",
+            name="简报",
+            target_app="global",
+            description="生成简报",
+            body="请输出要点。",
+        )
+        # Drop an installed user plugin with settings.json into Machine A data/plugins
+        pdir = rt_a.paths.data_plugins_dir / "demo_p"
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "id": "demo-p",
+                    "name": "Demo P",
+                    "version": "1.0.0",
+                    "target_app": "global",
+                    "kind": "extension",
+                    "entry": "plugin.py",
+                    "default_enabled": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (pdir / "plugin.py").write_text(
+            "from core.plugin_system import BasePlugin\n"
+            "class DemoP(BasePlugin): pass\n"
+            "def create_plugin(m): return DemoP(m)\n",
+            encoding="utf-8",
+        )
+        (pdir / "settings.json").write_text('{"custom":"keep_me"}', encoding="utf-8")
+
+        exported = rt_a.backups.export_backup(
+            "Migrate#2026",
+            include_cookies=True,
+            include_plugins=True,
+            include_skills=True,
+            export_cookies_fn=lambda pid: {
+                "cookies": [{"name": "sid", "value": "cookie_val_1", "domain": ".demo.example.com"}]
+                if pid == p1["id"]
+                else []
+            },
+        )
+        self.assertTrue(exported["ok"])
+        bkp_bytes = Path(exported["path"]).read_bytes()
+        # Ensure zero plaintext secret leaks in raw backup bytes
+        self.assertNotIn(b"sk-secret-abc123", bkp_bytes)
+        self.assertNotIn(b"cookie_val_1", bkp_bytes)
+
+        # Fresh Machine B with its own local PIN lock ("2468")
+        rt_b = PrismRuntime(
+            repo_root=REPO_ROOT,
+            app_root=self.tmp_root / "pc_b_app",
+            data_dir=self.tmp_root / "pc_b_data",
+        )
+        rt_b.bootstrap(adopt_legacy=False)
+        rt_b.pin_lock.set_pin("2468")
+
+        insp = rt_b.backups.inspect_backup(bkp_bytes, "Migrate#2026")
+        self.assertEqual(insp["summary"]["profiles"], 1)
+        self.assertEqual(insp["summary"]["relays"], 1)
+        self.assertEqual(insp["summary"]["plugins"], 1)
+        self.assertEqual(insp["summary"]["cookie_profiles"], 1)
+
+        restored = rt_b.backups.restore_backup(bkp_bytes, "Migrate#2026", mode="replace")
+        self.assertTrue(restored["ok"])
+        self.assertEqual(restored["restored"]["profiles"], 1)
+        self.assertEqual(restored["restored"]["plugins"], 1)
+        self.assertEqual(restored["restored"]["cookie_profiles"], 1)
+
+        # Verify data restored cleanly AND Machine B's own PIN ("2468") was NOT overwritten by Machine A's PIN ("1357")
+        p1_b = rt_b.profiles.get_profile(p1["id"])
+        self.assertIsNotNone(p1_b)
+        self.assertEqual(p1_b["tags"], ["主力", "美西"])
+        self.assertEqual(rt_b.profiles.get_secret(p1["id"], "openapi_key"), "sk-secret-abc123")
+        self.assertEqual(rt_b.secrets.get("plugin:demo-p:token"), "tok_xyz")
+        self.assertTrue(rt_b.profiles.has_pending_cookies(p1["id"]))
+        self.assertTrue(any(p["id"] == "demo-p" and p["loaded"] for p in rt_b.plugins.list_plugins()))
+        self.assertEqual(
+            json.loads((rt_b.paths.data_plugins_dir / "demo_p" / "settings.json").read_text(encoding="utf-8"))["custom"],
+            "keep_me",
+        )
+        rt_b.pin_lock.lock()
+        self.assertFalse(rt_b.pin_lock.unlock("2468")["locked"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

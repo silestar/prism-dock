@@ -618,14 +618,22 @@ class HybridDesktopShell:
         x: int = 160,
         width: int = 120,
         meter_count: int = 1,
+        mode: str = "quota",
+        height: int = 0,
     ) -> dict[str, Any]:
-        """Show or hide the non-activating modern Win11 rounded quota popover card."""
+        """Show or hide the non-activating modern Win11 rounded popover (quota details or quick switcher)."""
         def _apply() -> dict[str, Any]:
             if not show or not self._embedded_visible or self._popover_form is None:
                 self._hide_popover_on_ui()
-                return {"ok": True, "visible": False}
-            self._show_popover_on_ui(x=x, anchor_width=width, meter_count=meter_count)
-            return {"ok": True, "visible": True}
+                return {"ok": True, "visible": False, "mode": mode}
+            self._show_popover_on_ui(
+                x=x,
+                anchor_width=width,
+                meter_count=meter_count,
+                mode=mode,
+                explicit_height=height,
+            )
+            return {"ok": True, "visible": True, "mode": mode}
 
         return self._run_on_ui(_apply) or {"ok": False, "visible": False}
 
@@ -789,6 +797,12 @@ class HybridDesktopShell:
                     core.GoForward()
             elif action == "reload":
                 core.Reload()
+            elif action == "hard_reload":
+                try:
+                    core.CallDevToolsProtocolMethodAsync("Network.clearBrowserCache", "{}")
+                    core.CallDevToolsProtocolMethodAsync("Page.reload", '{"ignoreCache":true}')
+                except Exception:
+                    core.Reload()
             elif action == "home":
                 target = entry.get("home_url") or entry.get("last_requested_url") or ""
                 if target:
@@ -1005,7 +1019,15 @@ class HybridDesktopShell:
             if suspend_all or not self._embedded_visible or pid != self._active_profile_id:
                 self._suspend_entry_on_ui(entry)
 
-    def _show_popover_on_ui(self, *, x: int, anchor_width: int, meter_count: int) -> None:
+    def _show_popover_on_ui(
+        self,
+        *,
+        x: int,
+        anchor_width: int,
+        meter_count: int,
+        mode: str = "quota",
+        explicit_height: int = 0,
+    ) -> None:
         pf = self._popover_form
         if pf is None or pf.IsDisposed or not self._form.Visible:
             return
@@ -1014,8 +1036,12 @@ class HybridDesktopShell:
         except Exception:
             scale = 1.0
 
-        pop_w = int(round(344 * scale))
-        est_h = 112 + max(1, min(4, int(meter_count))) * 76
+        if mode == "switcher":
+            pop_w = int(round(332 * scale))
+            est_h = max(140, min(430, int(explicit_height or 280)))
+        else:
+            pop_w = int(round(344 * scale))
+            est_h = int(explicit_height) if explicit_height > 0 else (112 + max(1, min(4, int(meter_count))) * 76)
         pop_h = int(round(est_h * scale))
 
         anchor_px_x = int(round(x * scale))

@@ -9,7 +9,9 @@ const tbState = {
   currentUrl: '',
   homeUrl: '',
   meterCount: 1,
+  embeddedCount: 0,
   popoverOpen: false,
+  popoverMode: 'quota',
   hoveringPill: false,
   hoveringPopover: false,
   sidebarOpen: true,
@@ -81,12 +83,39 @@ async function showQuotaPopoverNow() {
   if (!pill || pill.style.display === 'none') return;
   const r = pill.getBoundingClientRect();
   tbState.popoverOpen = true;
+  tbState.popoverMode = 'quota';
   try {
     await tbApi('POST', '/api/embedded/popover', {
       show: true,
+      mode: 'quota',
       x: Math.round(r.left),
       width: Math.round(r.width),
       meter_count: Math.max(1, tbState.meterCount),
+    });
+  } catch {}
+}
+
+async function toggleSwitcherPopover(ev) {
+  if (ev) ev.stopPropagation();
+  if (tbState.popoverOpen && tbState.popoverMode === 'switcher') {
+    await hideQuotaPopoverNow();
+    return;
+  }
+  const btn = document.getElementById('tbProfileSwitchBtn');
+  if (!btn || !tbState.activeProfileId) return;
+  if (popShowTimer) { clearTimeout(popShowTimer); popShowTimer = null; }
+  if (popHideTimer) { clearTimeout(popHideTimer); popHideTimer = null; }
+  const r = btn.getBoundingClientRect();
+  const estH = Math.max(150, Math.min(420, 74 + Math.max(1, tbState.embeddedCount) * 48));
+  tbState.popoverOpen = true;
+  tbState.popoverMode = 'switcher';
+  try {
+    await tbApi('POST', '/api/embedded/popover', {
+      show: true,
+      mode: 'switcher',
+      x: Math.round(r.left),
+      width: Math.round(r.width),
+      height: estH,
     });
   } catch {}
 }
@@ -102,9 +131,10 @@ async function hideQuotaPopoverNow() {
 }
 
 function scheduleHidePopover(delayMs = 240) {
+  if (tbState.popoverMode === 'switcher') return;
   if (popHideTimer) clearTimeout(popHideTimer);
   popHideTimer = setTimeout(() => {
-    if (!tbState.hoveringPill && !tbState.hoveringPopover) {
+    if (!tbState.hoveringPill && !tbState.hoveringPopover && tbState.popoverMode !== 'switcher') {
       hideQuotaPopoverNow();
     }
   }, delayMs);
@@ -119,6 +149,8 @@ if (tbPopChannel) {
     } else if (msg.type === 'leave') {
       tbState.hoveringPopover = false;
       scheduleHidePopover(180);
+    } else if (msg.type === 'closed') {
+      tbState.popoverOpen = false;
     }
   };
 }
@@ -182,6 +214,7 @@ function renderTopbar(data) {
 
   const badgeEl = document.getElementById('tbAppBadge');
   const nameEl = document.getElementById('tbProfileName');
+  const caretEl = document.getElementById('tbSwitchCaret');
   const quotaPill = document.getElementById('tbQuotaPill');
   const quotaDot = document.getElementById('tbQuotaDot');
   const quotaText = document.getElementById('tbQuotaText');
@@ -189,9 +222,12 @@ function renderTopbar(data) {
   const quotaFill = document.getElementById('tbQuotaFill');
   const relayChip = document.getElementById('tbRelayChip');
 
+  tbState.embeddedCount = Array.isArray(data.embedded_profiles) ? data.embedded_profiles.length : 0;
+
   const prof = data.profile;
   if (!prof) {
     badgeEl.style.display = 'none';
+    if (caretEl) caretEl.style.display = 'none';
     nameEl.textContent = '未打开内置会话';
     quotaPill.style.display = 'none';
     relayChip.style.display = 'none';
@@ -211,7 +247,12 @@ function renderTopbar(data) {
   badgeEl.style.background = `${badgeColor}1f`;
 
   nameEl.textContent = prof.name || prof.id;
-  nameEl.title = prof.email ? `${prof.name} (${prof.email})` : prof.name;
+  if (caretEl) caretEl.style.display = tbState.embeddedCount > 1 ? 'inline' : 'none';
+  const swBtn = document.getElementById('tbProfileSwitchBtn');
+  if (swBtn) {
+    const emailPart = prof.email ? ` (${prof.email})` : '';
+    swBtn.title = `${prof.name}${emailPart} · 点击快速秒切其他内置账号 (Alt+S)`;
+  }
 
   // Plugin-driven Status Pill (automatically hidden for generic web containers or non-metric plugins)
   const status = prof.presentation?.topbar_status || null;
@@ -255,6 +296,20 @@ async function refreshTopbar() {
   } catch {}
 }
 window.refreshTopbar = refreshTopbar;
+
+function navReload(ev) {
+  const isHard = Boolean(ev && (ev.shiftKey || ev.ctrlKey));
+  navAction(isHard ? 'hard_reload' : 'reload');
+}
+
+async function openCurrentUrlExternal() {
+  hideQuotaPopoverNow();
+  const target = tbState.currentUrl || tbState.homeUrl;
+  if (!target || (!target.startsWith('https://') && !target.startsWith('http://'))) return;
+  try {
+    await tbApi('POST', '/api/embedded/open-external', { url: target });
+  } catch {}
+}
 
 async function navAction(action) {
   hideQuotaPopoverNow();
@@ -323,6 +378,12 @@ document.addEventListener('keydown', (e) => {
   } else if (e.altKey && (e.key === 'p' || e.key === 'P')) {
     e.preventDefault();
     toggleDrawerPane();
+  } else if (e.altKey && (e.key === 's' || e.key === 'S')) {
+    e.preventDefault();
+    toggleSwitcherPopover();
+  } else if (e.key === 'Escape' && tbState.popoverOpen) {
+    e.preventDefault();
+    hideQuotaPopoverNow();
   }
 });
 

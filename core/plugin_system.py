@@ -311,8 +311,15 @@ class PluginRegistry:
             secrets=secrets,
             profiles=profiles,
             relays=relays,
-            record_quota=db.record_quota_snapshot,
+            record_quota=self._record_quota_and_notify,
         )
+
+    def _record_quota_and_notify(self, snapshot: dict[str, Any]) -> None:
+        """Persist a quota/metric snapshot and broadcast `on_quota_recorded` to all active plugins."""
+        if not isinstance(snapshot, dict) or not snapshot.get("profile_id") or not snapshot.get("app_id"):
+            return
+        self.db.record_quota_snapshot(snapshot)
+        self._notify_quota_recorded(snapshot)
 
     def bind_runtime_callbacks(
         self,
@@ -817,7 +824,6 @@ class PluginRegistry:
                 if parsed is not None:
                     if self._context.record_quota and parsed.get("profile_id") and parsed.get("app_id"):
                         self._context.record_quota(parsed)
-                        self._notify_quota_recorded(parsed)
                     results.append({"plugin_id": rec.manifest.id, "data": parsed})
             except Exception:
                 continue

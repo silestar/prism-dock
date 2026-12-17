@@ -470,3 +470,17 @@ class PrismDatabase:
                 }
                 for r in rows
             }
+
+    def clear_tables_for_replace_restore(self, *, keep_settings: set[str] | None = None) -> None:
+        """Clear profiles, relays, quotas, and plugin states prior to full replace-mode restore."""
+        keep = set(keep_settings or set())
+        with self.connect() as conn:
+            conn.execute("DELETE FROM profiles")
+            conn.execute("DELETE FROM relay_nodes")
+            conn.execute("DELETE FROM quota_snapshots")
+            conn.execute("DELETE FROM plugin_state")
+            if keep:
+                placeholders = ",".join("?" for _ in keep)
+                conn.execute(f"DELETE FROM app_settings WHERE key NOT IN ({placeholders})", tuple(keep))
+            else:
+                conn.execute("DELETE FROM app_settings")

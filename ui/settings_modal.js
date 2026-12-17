@@ -465,6 +465,28 @@ function renderSettingsModal() {
     </div>
 
     <div class="settings-group">
+      <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span>整机加密备份与换机恢复（.pdbackup）</span>
+        <span class="meta-tag ok">AES-256-GCM 端到端加密</span>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <div class="setting-title">一键打包或换机还原全部工作台数据</div>
+          <div class="setting-desc">
+            使用自定义主密码加密打包身份档案、标签、代理池、DPAPI 凭据、已安装插件及登录 Cookie（自动排除缓存体积与本机 PIN 锁），支持两台电脑间安全迁移。
+          </div>
+        </div>
+        <div class="setting-ctrl">
+          <button class="btn btn-sm" onclick="openBackupFolder()" title="打开本地备份目录 data/backups/">📂 备份目录</button>
+          <button class="btn btn-primary btn-sm" onclick="toggleBackupForm('export')">📦 导出备份</button>
+          <button class="btn btn-sm" onclick="toggleBackupForm('restore')">📥 导入恢复</button>
+        </div>
+      </div>
+      ${renderBackupSubPanel()}
+    </div>
+
+    <div class="settings-group">
       <div class="settings-group-title">本地存储与内核维护</div>
 
       <div class="setting-row">
@@ -1008,6 +1030,248 @@ async function unlockWorkspacePin() {
       inp.value = '';
       inp.focus();
     }
+  }
+}
+
+// ---------------- End-to-End Encrypted Backup & Restore (.pdbackup) ----------------
+
+function toggleBackupForm(mode) {
+  state.backupFormMode = state.backupFormMode === mode ? 'none' : mode;
+  state.backupInspectResult = null;
+  state.backupRestoreB64 = '';
+  state.backupRestoreName = '';
+  renderSettingsModal();
+}
+
+function renderBackupSubPanel() {
+  const mode = state.backupFormMode || 'none';
+  if (mode === 'export') {
+    const busy = Boolean(state.backupBusy);
+    const last = state.lastBackupExport || null;
+    const lastHtml = last
+      ? `<div class="notice-bar" style="margin:0;">
+           ✅ 已生成加密备份 <code>${escapeHtml(last.filename)}</code>（${(last.size_bytes / 1024).toFixed(1)} KB）·
+           含 ${last.summary.profiles} 身份 / ${last.summary.relays} 代理 / ${last.summary.plugins} 插件 / ${last.summary.cookie_profiles} 份 Cookie。
+           <button class="btn btn-xs" style="margin-left:8px;" onclick="openBackupFolder()">📂 打开目录</button>
+         </div>`
+      : '';
+    return `
+      <div class="update-panel-detail">
+        <div class="form-grid">
+          <div class="form-field">
+            <label>设置备份主密码（至少 6 位，用于 AES-256-GCM 加密）</label>
+            <input id="bkpExportPwd" type="password" placeholder="请输入高强度主密码（请牢记，丢失无法找回）" />
+          </div>
+          <div class="form-field">
+            <label>确认备份主密码</label>
+            <input id="bkpExportPwd2" type="password" placeholder="再次输入主密码" />
+          </div>
+        </div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:11.6px;color:var(--text-secondary);">
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input id="bkpIncCookies" type="checkbox" checked /> 包含各身份登录 Cookie（换机免重登）
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input id="bkpIncPlugins" type="checkbox" checked /> 包含已安装插件与私有插件（data/plugins/）
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input id="bkpIncSkills" type="checkbox" checked /> 包含用户 SKILL.md 模板
+          </label>
+        </div>
+        ${lastHtml}
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button class="btn btn-xs" onclick="toggleBackupForm('none')">收起</button>
+          <button class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''} onclick="submitExportBackup()">
+            ${busy ? '<span class="spinner spinner-sm"></span> 加密打包中...' : '🔐 立即导出 .pdbackup'}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (mode === 'restore') {
+    const busy = Boolean(state.backupBusy);
+    const insp = state.backupInspectResult || null;
+    const previewHtml = insp
+      ? `<div class="notice-bar" style="margin:0;">
+           🔓 <strong>解密验证通过</strong>（来自 PrismDock v${escapeHtml(insp.app_version || '?')} · ${escapeHtml(formatUtcShort(insp.created_at))}）<br/>
+           内含：<strong>${insp.summary.profiles}</strong> 个身份档案 · <strong>${insp.summary.relays}</strong> 条代理节点 ·
+           <strong>${insp.summary.plugins}</strong> 个已安装插件 · <strong>${insp.summary.cookie_profiles}</strong> 份账号 Cookie ·
+           <strong>${insp.summary.secrets}</strong> 条加密凭据 · <strong>${insp.summary.skills}</strong> 个技能模板。
+         </div>
+         <div class="form-field">
+           <label>选择还原策略</label>
+           <select id="bkpRestoreMode">
+             <option value="merge">合并还原（推荐：保留本机已有身份与插件，合并更新同 ID 项）</option>
+             <option value="replace">完全覆盖还原（清空本机现有身份/代理/插件后完整覆盖，保留本机 PIN 锁）</option>
+           </select>
+         </div>`
+      : '';
+    return `
+      <div class="update-panel-detail">
+        <div class="form-grid">
+          <div class="form-field">
+            <label>选择 .pdbackup 加密备份文件</label>
+            <input id="bkpRestoreFile" type="file" accept=".pdbackup" onchange="onBackupFileSelected()" />
+          </div>
+          <div class="form-field">
+            <label>输入导出时设置的主密码</label>
+            <input id="bkpRestorePwd" type="password" placeholder="输入备份主密码" value="${escapeHtml(state.backupRestorePwdCache || '')}" />
+          </div>
+        </div>
+        ${state.backupRestoreName ? `<div style="font-size:11.2px;color:var(--text-muted);">已选择文件：<code>${escapeHtml(state.backupRestoreName)}</code></div>` : ''}
+        ${previewHtml}
+        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-xs" onclick="toggleBackupForm('none')">收起</button>
+          <button class="btn btn-sm" ${busy ? 'disabled' : ''} onclick="inspectSelectedBackup()">
+            ${busy ? '<span class="spinner spinner-sm"></span> 验证中...' : '🔍 解密预览内容'}
+          </button>
+          ${
+            insp
+              ? `<button class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''} onclick="submitRestoreBackup()">⚡ 确认执行还原</button>`
+              : ''
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  return '';
+}
+
+async function openBackupFolder() {
+  try {
+    await api('POST', '/api/backup/open-folder', {});
+  } catch (err) {
+    toast(`打开目录失败: ${err.message}`);
+  }
+}
+
+async function submitExportBackup() {
+  const pwd = document.getElementById('bkpExportPwd')?.value || '';
+  const pwd2 = document.getElementById('bkpExportPwd2')?.value || '';
+  if (pwd.length < 6) {
+    toast('备份主密码至少需要 6 位字符');
+    return;
+  }
+  if (pwd !== pwd2) {
+    toast('两次输入的备份主密码不一致');
+    return;
+  }
+  const includeCookies = Boolean(document.getElementById('bkpIncCookies')?.checked);
+  const includePlugins = Boolean(document.getElementById('bkpIncPlugins')?.checked);
+  const includeSkills = Boolean(document.getElementById('bkpIncSkills')?.checked);
+  state.backupBusy = true;
+  renderSettingsModal();
+  try {
+    const res = await api('POST', '/api/backup/export', {
+      password: pwd,
+      include_cookies: includeCookies,
+      include_plugins: includePlugins,
+      include_skills: includeSkills,
+    });
+    state.lastBackupExport = res;
+    toast(`🔐 加密备份已保存：${res.filename}`);
+  } catch (err) {
+    toast(`导出备份失败: ${err.message}`);
+  } finally {
+    state.backupBusy = false;
+    renderSettingsModal();
+  }
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('读取备份文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function onBackupFileSelected() {
+  const inp = document.getElementById('bkpRestoreFile');
+  const file = inp?.files?.[0];
+  if (!file) return;
+  try {
+    state.backupRestoreB64 = await readFileAsBase64(file);
+    state.backupRestoreName = file.name;
+    state.backupInspectResult = null;
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function inspectSelectedBackup() {
+  const inp = document.getElementById('bkpRestoreFile');
+  const pwd = document.getElementById('bkpRestorePwd')?.value || '';
+  if (!state.backupRestoreB64 && inp?.files?.[0]) {
+    state.backupRestoreB64 = await readFileAsBase64(inp.files[0]);
+    state.backupRestoreName = inp.files[0].name;
+  }
+  if (!state.backupRestoreB64) {
+    toast('请先选择一个 .pdbackup 备份文件');
+    return;
+  }
+  if (!pwd) {
+    toast('请输入导出时设置的主密码');
+    return;
+  }
+  state.backupRestorePwdCache = pwd;
+  state.backupBusy = true;
+  renderSettingsModal();
+  try {
+    const res = await api('POST', '/api/backup/inspect', {
+      data_base64: state.backupRestoreB64,
+      password: pwd,
+    });
+    state.backupInspectResult = res;
+    toast('✅ 备份解密验证成功，请核对内容后确认还原');
+  } catch (err) {
+    state.backupInspectResult = null;
+    toast(`解密失败: ${err.message}`);
+  } finally {
+    state.backupBusy = false;
+    renderSettingsModal();
+  }
+}
+
+async function submitRestoreBackup() {
+  const mode = document.getElementById('bkpRestoreMode')?.value || 'merge';
+  const pwd = document.getElementById('bkpRestorePwd')?.value || state.backupRestorePwdCache || '';
+  if (!state.backupRestoreB64 || !pwd) {
+    toast('请先选择备份文件并输入主密码');
+    return;
+  }
+  if (
+    mode === 'replace' &&
+    !confirm('确定使用「完全覆盖还原」？这将清空当前机器上现有的身份档案、代理节点与已安装插件（保留本机 PIN 锁）。')
+  ) {
+    return;
+  }
+  state.backupBusy = true;
+  renderSettingsModal();
+  try {
+    const res = await api('POST', '/api/backup/restore', {
+      data_base64: state.backupRestoreB64,
+      password: pwd,
+      mode,
+    });
+    const r = res.restored || {};
+    state.backupFormMode = 'none';
+    state.backupInspectResult = null;
+    state.backupRestoreB64 = '';
+    state.backupRestorePwdCache = '';
+    toast(
+      `✅ 换机还原完成：${r.profiles || 0} 身份 · ${r.relays || 0} 代理 · ${r.plugins || 0} 插件 · ${r.cookie_profiles || 0} 份 Cookie`
+    );
+    await refreshBootstrap(true);
+    renderSettingsModal();
+  } catch (err) {
+    toast(`还原失败: ${err.message}`);
+  } finally {
+    state.backupBusy = false;
+    renderSettingsModal();
   }
 }
 

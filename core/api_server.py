@@ -17,6 +17,7 @@ import os
 import secrets
 import sys
 import threading
+import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -67,6 +68,7 @@ class LocalApiServer:
         self.activate_token = activate_token or ""
         self.activate_callback = activate_callback
         self._window_mode = "workbench"
+        self._popover_mode = "quota"
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.runtime.plugins.bind_runtime_callbacks(
@@ -122,7 +124,12 @@ class LocalApiServer:
                 length = int(self.headers.get("Content-Length") or "0")
                 if length <= 0:
                     return {}
-                raw = self.rfile.read(min(length, 2 * 1024 * 1024))
+                max_body = (
+                    32 * 1024 * 1024
+                    if self.path.split("?", 1)[0] in ("/api/backup/inspect", "/api/backup/restore", "/api/plugins/install")
+                    else 2 * 1024 * 1024
+                )
+                raw = self.rfile.read(min(length, max_body))
                 if not raw:
                     return {}
                 parsed = json.loads(raw.decode("utf-8"))
@@ -297,6 +304,14 @@ class LocalApiServer:
                     self._send_json(HTTPStatus.OK, server_ref.get_public_settings())
                 elif path == "/api/updater/status":
                     self._send_json(HTTPStatus.OK, server_ref.runtime.updater.get_status())
+                elif path == "/api/backup/list":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "backups": server_ref.runtime.backups.list_local_backups(),
+                            "backups_dir": str(server_ref.runtime.backups.backups_dir),
+                        },
+                    )
                 elif path == "/api/pin/status":
                     self._send_json(HTTPStatus.OK, server_ref.runtime.pin_lock.get_status())
                 elif path == "/api/profiles":
@@ -545,13 +560,21 @@ class LocalApiServer:
 
                 if path == "/api/embedded/action":
                     action = str(body.get("action", "")).strip().lower()
-                    if action not in ("back", "forward", "reload", "home"):
-                        raise ValueError("action must be back, forward, reload, or home")
+                    if action not in ("back", "forward", "reload", "hard_reload", "home"):
+                        raise ValueError("action must be back, forward, reload, hard_reload, or home")
                     if server_ref.embedded_host is None:
                         raise ValueError("当前未运行在单窗混合壳中，不支持内置操作。")
                     pid = body.get("profile_id")
                     res = server_ref.embedded_host.nav_action(action, profile_id=pid)
                     self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if path == "/api/embedded/open-external":
+                    url = str(body.get("url") or "").strip()
+                    if not (url.startswith("https://") or url.startswith("http://")):
+                        raise ValueError("仅支持在系统浏览器中打开 http:// 或 https:// 网址。")
+                    webbrowser.open(url)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "url": url})
                     return
 
                 if path == "/api/embedded/theme":
@@ -571,15 +594,22 @@ class LocalApiServer:
 
                 if path == "/api/embedded/popover":
                     show = bool(body.get("show", False))
+                    mode = str(body.get("mode") or "quota").strip().lower()
+                    if mode not in ("quota", "switcher"):
+                        mode = "quota"
+                    if show:
+                        server_ref._popover_mode = mode
                     if server_ref.embedded_host is not None and hasattr(server_ref.embedded_host, "set_popover"):
                         res = server_ref.embedded_host.set_popover(
                             show=show,
                             x=int(body.get("x", 160)),
                             width=int(body.get("width", 120)),
                             meter_count=int(body.get("meter_count", 1)),
+                            mode=mode,
+                            height=int(body.get("height", 0) or 0),
                         )
                     else:
-                        res = {"ok": True, "visible": False}
+                        res = {"ok": True, "visible": show, "mode": mode}
                     self._send_json(HTTPStatus.OK, res)
                     return
 
@@ -595,6 +625,73 @@ class LocalApiServer:
                 if path == "/api/storage/prune-all":
                     res = server_ref.prune_all_idle_caches()
                     self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if path == "/api/backup/export":
+                    password = str(body.get("password") or "")
+                    include_cookies = bool(body.get("include_cookies", True))
+                    include_plugins = bool(body.get("include_plugins", True))
+                    include_skills = bool(body.get("include_skills", True))
+                    res = rt.backups.export_backup(
+                        password,
+                        include_cookies=include_cookies,
+                        include_plugins=include_plugins,
+                        include_skills=include_skills,
+                        export_cookies_fn=(
+                            (lambda pid: server_ref.export_cookies_for_profile(pid, scope="app"))
+                            if include_cookies
+                            else None
+                        ),
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if path == "/api/backup/inspect":
+                    raw_b64 = str(body.get("data_base64") or "").strip()
+                    if "," in raw_b64 and raw_b64.startswith("data:"):
+                        raw_b64 = raw_b64.split(",", 1)[1]
+                    if not raw_b64:
+                        raise ValueError("请选择 .pdbackup 备份文件。")
+                    raw_bytes = base64.b64decode(raw_b64)
+                    res = rt.backups.inspect_backup(raw_bytes, str(body.get("password") or ""))
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if path == "/api/backup/restore":
+                    raw_b64 = str(body.get("data_base64") or "").strip()
+                    if "," in raw_b64 and raw_b64.startswith("data:"):
+                        raw_b64 = raw_b64.split(",", 1)[1]
+                    if not raw_b64:
+                        raise ValueError("请选择 .pdbackup 备份文件。")
+                    raw_bytes = base64.b64decode(raw_b64)
+                    mode = str(body.get("mode") or "merge").strip().lower()
+                    if mode == "replace":
+                        rt.sessions.close_all()
+                        if server_ref.embedded_host is not None:
+                            for rp in list(rt.profiles.list_profiles()):
+                                try:
+                                    server_ref.embedded_host.close_profile(rp["id"])
+                                except Exception:
+                                    pass
+                    res = rt.backups.restore_backup(
+                        raw_bytes,
+                        str(body.get("password") or ""),
+                        mode=mode,
+                        import_cookies_fn=server_ref.import_cookies_for_profile,
+                    )
+                    server_ref._sync_shell_settings()
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if path == "/api/backup/open-folder":
+                    bdir = rt.backups.backups_dir
+                    bdir.mkdir(parents=True, exist_ok=True)
+                    try:
+                        if sys.platform == "win32":
+                            os.startfile(str(bdir))  # type: ignore[attr-defined]
+                    except Exception:
+                        pass
+                    self._send_json(HTTPStatus.OK, {"ok": True, "path": str(bdir)})
                     return
 
                 if path == "/api/engines/install":
@@ -1384,11 +1481,33 @@ class LocalApiServer:
             else {"supported": False, "visible": False, "active_profile_id": None, "running_ids": []}
         )
         active_id = emb_status.get("active_profile_id")
-        active_prof = None
-        if active_id:
-            raw_prof = rt.profiles.get_profile(active_id)
-            if raw_prof:
-                active_prof = self.enrich_profile(raw_prof)
+        enriched_all = self.build_enriched_profiles()
+        active_prof = next((p for p in enriched_all if p["id"] == active_id), None) if active_id else None
+        embedded_profiles: list[dict[str, Any]] = []
+        for p in enriched_all:
+            if p.get("engine_id") != "webview2-embedded":
+                continue
+            plg = p.get("app_plugin") or {}
+            tb_st = (p.get("presentation") or {}).get("topbar_status") or {}
+            badges = (p.get("presentation") or {}).get("card_badges") or []
+            embedded_profiles.append(
+                {
+                    "id": p["id"],
+                    "name": p.get("name") or p["id"],
+                    "email": p.get("email") or "",
+                    "app_id": p.get("app_id") or "",
+                    "home_url": p.get("home_url") or "",
+                    "badge": plg.get("badge") or ((p.get("app_id") or "").upper() or "WEB"),
+                    "color": plg.get("color") or "#3b82f6",
+                    "running": bool(p.get("embedded_running")),
+                    "active": bool(p.get("embedded_active")),
+                    "suspended": bool(p.get("embedded_suspended")),
+                    "app_plugin_missing": bool(p.get("app_plugin_missing")),
+                    "pill_text": str(tb_st.get("pill_text") or ""),
+                    "tone": str(tb_st.get("tone") or "muted"),
+                    "has_danger_badge": any(b.get("tone") == "danger" for b in badges),
+                }
+            )
         nav_info: dict[str, Any] = {}
         if self.embedded_host is not None and hasattr(self.embedded_host, "get_active_nav_state"):
             try:
@@ -1398,7 +1517,9 @@ class LocalApiServer:
         return {
             **emb_status,
             "theme": rt.db.get_setting("theme", "system"),
+            "popover_mode": self._popover_mode,
             "profile": active_prof,
+            "embedded_profiles": embedded_profiles,
             "current_url": nav_info.get("current_url", ""),
             "can_go_back": bool(nav_info.get("can_go_back", False)),
             "can_go_forward": bool(nav_info.get("can_go_forward", False)),

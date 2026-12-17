@@ -65,9 +65,19 @@ class _FakeEmbeddedHost:
     def update_settings(self, **kwargs) -> None:
         self.settings_syncs.append(kwargs)
 
-    def set_popover(self, *, show: bool, x: int = 0, width: int = 0, meter_count: int = 1) -> dict:
+    def set_popover(
+        self,
+        *,
+        show: bool,
+        x: int = 0,
+        width: int = 0,
+        meter_count: int = 1,
+        mode: str = "quota",
+        height: int = 0,
+    ) -> dict:
         self.popover_visible = bool(show)
-        return {"ok": True, "visible": self.popover_visible}
+        self.popover_mode = mode
+        return {"ok": True, "visible": self.popover_visible, "mode": mode}
 
     def release_background(self) -> dict:
         released = [pid for pid in list(self.running.keys()) if pid != self.active_id]
@@ -1050,6 +1060,83 @@ class TestLocalApiServerM1(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_v120_backup_api_and_embedded_switcher_endpoints(self) -> None:
+        import base64
+
+        p1 = self.runtime.profiles.create_profile(
+            name="API 备份测试号",
+            email="bkp@example.com",
+            engine_id="webview2-embedded",
+            home_url="https://example.org",
+        )
+        self.runtime.profiles.set_secret(p1["id"], "openapi_key", "sk-api-bkp-999")
+
+        # 1. Export encrypted backup via HTTP API
+        exp = self.client.post(
+            "/api/backup/export",
+            headers=self.headers,
+            json={"password": "ApiBackup#123", "include_cookies": True, "include_plugins": True},
+        )
+        self.assertEqual(exp.status_code, 200)
+        exp_data = exp.json()
+        self.assertTrue(exp_data["ok"])
+        bkp_path = Path(exp_data["path"])
+        self.assertTrue(bkp_path.is_file())
+
+        lst = self.client.get("/api/backup/list", headers=self.headers)
+        self.assertEqual(lst.status_code, 200)
+        self.assertTrue(any(x["filename"] == exp_data["filename"] for x in lst.json()["backups"]))
+
+        # 2. Inspect via base64 upload (wrong password -> 400, right password -> 200)
+        b64 = "data:application/octet-stream;base64," + base64.b64encode(bkp_path.read_bytes()).decode("ascii")
+        bad_insp = self.client.post(
+            "/api/backup/inspect",
+            headers=self.headers,
+            json={"data_base64": b64, "password": "wrong"},
+        )
+        self.assertEqual(bad_insp.status_code, 400)
+
+        good_insp = self.client.post(
+            "/api/backup/inspect",
+            headers=self.headers,
+            json={"data_base64": b64, "password": "ApiBackup#123"},
+        )
+        self.assertEqual(good_insp.status_code, 200)
+        self.assertEqual(good_insp.json()["summary"]["profiles"], 1)
+
+        # Delete profile then restore via API merge mode
+        self.runtime.profiles.delete_profile(p1["id"], delete_files=False)
+        self.assertIsNone(self.runtime.profiles.get_profile(p1["id"]))
+        rest = self.client.post(
+            "/api/backup/restore",
+            headers=self.headers,
+            json={"data_base64": b64, "password": "ApiBackup#123", "mode": "merge"},
+        )
+        self.assertEqual(rest.status_code, 200)
+        self.assertEqual(rest.json()["restored"]["profiles"], 1)
+        self.assertIsNotNone(self.runtime.profiles.get_profile(p1["id"]))
+
+        # 3. Embedded topbar switcher popover mode + embedded_profiles list + open-external validation
+        pop = self.client.post(
+            "/api/embedded/popover",
+            headers=self.headers,
+            json={"show": True, "mode": "switcher", "x": 120, "width": 160, "height": 260},
+        )
+        self.assertEqual(pop.status_code, 200)
+        self.assertEqual(pop.json()["mode"], "switcher")
+
+        emb_st = self.client.get("/api/embedded/state", headers=self.headers).json()
+        self.assertEqual(emb_st["popover_mode"], "switcher")
+        self.assertTrue(any(ep["id"] == p1["id"] for ep in emb_st["embedded_profiles"]))
+
+        # Reject non-http(s) external URL
+        bad_ext = self.client.post(
+            "/api/embedded/open-external",
+            headers=self.headers,
+            json={"url": "file:///C:/Windows/System32/cmd.exe"},
+        )
+        self.assertEqual(bad_ext.status_code, 400)
 
 
 if __name__ == "__main__":
