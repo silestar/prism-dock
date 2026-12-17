@@ -53,6 +53,7 @@ hiddenimports = [
     "core.paths",
     "core.pin_lock",
     "core.plugin_installer",
+    "core.plugin_signing",
     "core.plugin_system",
     "core.profile_manager",
     "core.relay_service",
@@ -62,7 +63,10 @@ hiddenimports = [
     "core.skill_engine",
     "core.updater",
     "core.window_manager",
+    "desktop.embedded_cookies",
     "desktop.hybrid_shell",
+    "desktop.tray_controller",
+    "desktop.win32_helpers",
 ]
 
 excludes = [

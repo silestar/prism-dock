@@ -1,8 +1,42 @@
-/* PrismDock Plugin Center, Online Store, Hot Installer & Workbench Bridge */
+/* PrismDock Plugin Center, Online Store (Ed25519 Verified), Hot Installer & Workbench Bridge */
+
+const STORE_CATEGORIES = [
+  { id: 'ALL', label: '全部' },
+  { id: 'platform', label: '🌐 平台适配' },
+  { id: 'monitoring', label: '📊 监控告警' },
+  { id: 'network', label: '📡 网络代理' },
+  { id: 'tools', label: '🛠 效率工具' },
+];
+
+const PERMISSION_LABELS = {
+  'profiles:read': '读取本地身份档案列表与状态',
+  'profiles:write': '修改本地身份档案元数据（如标签、备注）',
+  'cookies:read': '读取该应用域名的隔离 Cookie（用于离线同步）',
+  'cookies:write': '向该应用身份写入隔离 Cookie（如 OAuth 登录）',
+  'network': '通过本机或代理通道发起外部 HTTP/HTTPS 网络请求',
+  'secrets:scoped': '读写该插件独享的 DPAPI 加密凭据空间（跨插件隔离）',
+  'quota:subscribe': '订阅所有账号的额度更新与异常状态广播',
+  'quota:write': '上报或记录该应用下的账号额度数据',
+  'proxy:read': '读取代理池节点列表与健康状态',
+  'proxy:write': '维护代理池节点与执行巡检测活',
+  'skills:read': '读取本地提示词技能库',
+  'skills:write': '创建、编辑或删除本地提示词技能',
+};
+
+function describePermission(pm) {
+  const key = String(pm || '').trim();
+  return PERMISSION_LABELS[key] ? `${key} — ${PERMISSION_LABELS[key]}` : key;
+}
+
+function categoryBadgeLabel(cat) {
+  const found = STORE_CATEGORIES.find((x) => x.id === cat);
+  return found ? found.label : '🛠 效率工具';
+}
 
 // ---------------- Plugin Center Modal ----------------
 
 function openPluginCenterSmart() {
+  state.pendingPluginTrust = null;
   const updCnt = (state.pluginCatalog?.updates_available || []).length;
   if (updCnt > 0) {
     state.pluginModalTab = 'installed';
@@ -11,11 +45,13 @@ function openPluginCenterSmart() {
 }
 
 function openPluginCenterToUpdates() {
+  state.pendingPluginTrust = null;
   state.pluginModalTab = 'installed';
   openModal('pluginModal');
 }
 
 function openPluginCenterToStore() {
+  state.pendingPluginTrust = null;
   state.pluginModalTab = 'store';
   openModal('pluginModal');
   if (!state.pluginCatalog && !state.checkingPluginUpdates) {
@@ -24,6 +60,7 @@ function openPluginCenterToStore() {
 }
 
 function setPluginModalTab(tab) {
+  state.pendingPluginTrust = null;
   state.pluginModalTab = tab || 'installed';
   renderPluginModal();
   if (tab === 'store' && !state.pluginCatalog && !state.checkingPluginUpdates) {
@@ -31,8 +68,165 @@ function setPluginModalTab(tab) {
   }
 }
 
+function cancelPluginTrustPrompt() {
+  state.pendingPluginTrust = null;
+  renderPluginModal();
+}
+
+function renderPluginTrustPrompt() {
+  const t = state.pendingPluginTrust;
+  if (!t) return '';
+  const perms = Array.isArray(t.permissions) ? t.permissions : [];
+  const busy = state.installingPluginKey === (t.busyKey || t.id || '__confirm__');
+  const sigBadge = t.signature_verified
+    ? '<span class="meta-tag sig-ok">🛡️ 已通过官方 Ed25519 数字签名认证</span>'
+    : '<span class="meta-tag sig-warn">⚠ 第三方未签名插件包</span>';
+  const warnBox = t.signature_verified
+    ? `<div class="notice-bar" style="margin:6px 0;">该插件包已通过内置官方公钥验签，安装包完整性与发布者身份均已确认。</div>`
+    : `<div class="notice-bar err" style="margin:6px 0;">
+        <strong>安全提示：</strong>该插件包未附带有效的 PrismDock 官方 Ed25519 数字签名。本地插件的 Python 代码将在 PrismDock 进程中运行，请仅在<strong>完全信任来源</strong>（如自研私有插件或已审计代码）时继续安装。
+      </div>`;
+
+  return `
+    <div class="plugin-trust-panel">
+      <div class="plugin-trust-head">
+        <div>
+          <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span>🛡 安装前安全与权限确认 · ${escapeHtml(t.name || t.id || '外部插件包')}</span>
+            ${t.version ? `<span class="meta-tag">v${escapeHtml(t.version)}</span>` : ''}
+            ${sigBadge}
+          </div>
+          <div style="font-size:11.3px;color:var(--text-secondary);margin-top:3px;">
+            ${t.id ? `插件 ID：<code>${escapeHtml(t.id)}</code>` : ''}
+            ${t.sourceLabel ? ` · 来源：<span>${escapeHtml(t.sourceLabel)}</span>` : ''}
+            ${t.sha256 ? ` · SHA-256：<code>${escapeHtml(t.sha256.slice(0, 16))}…</code>` : ''}
+          </div>
+        </div>
+      </div>
+      ${t.description ? `<div style="font-size:11.8px;color:var(--text-secondary);margin:4px 0;">${escapeHtml(t.description)}</div>` : ''}
+      ${warnBox}
+      <div class="plugin-trust-perms">
+        <div style="font-size:11.5px;font-weight:600;margin-bottom:4px;">📋 插件声明权限：</div>
+        ${
+          perms.length
+            ? `<ul>${perms.map((pm) => `<li><code>${escapeHtml(pm)}</code> ${PERMISSION_LABELS[pm] ? `— ${escapeHtml(PERMISSION_LABELS[pm])}` : ''}</li>`).join('')}</ul>`
+            : `<div style="font-size:11.3px;color:var(--text-muted);">未声明特殊权限字段（仍需注意本地插件享有基础运行环境权限）。</div>`
+        }
+      </div>
+      ${
+        t.compatible === false
+          ? `<div class="notice-bar err" style="margin-top:6px;">该插件要求 PrismDock ≥ v${escapeHtml(t.min_prismdock_version)}，请先升级主程序后再安装。</div>`
+          : ''
+      }
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+        <button class="btn btn-sm" onclick="cancelPluginTrustPrompt()" ${busy ? 'disabled' : ''}>取消安装</button>
+        <button class="btn btn-sm btn-primary" onclick="confirmPendingPluginInstall()" ${busy || t.compatible === false ? 'disabled' : ''}>
+          ${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : t.signature_verified ? '⚡ 确认安装' : '✓ 我信任该来源，继续安装'}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function buildStoreCatalogCardsHtml() {
+  const catalog = state.pluginCatalog?.catalog || [];
+  if (state.checkingPluginUpdates) {
+    return `<div class="probe-banner"><span class="spinner"></span><span>正在通过全局网络通道拉取在线插件目录并执行 Ed25519 签名验证...</span></div>`;
+  }
+  if (!catalog.length) {
+    return `<div class="notice-bar">点击右上角「🔄 检查市场与更新」拉取官方/自定义插件源目录；也可切换到「📥 本地 ZIP / URL 安装」直接导入离线插件包。</div>`;
+  }
+
+  const catFilter = state.storeCategoryFilter || 'ALL';
+  const q = (state.storeSearchQuery || '').trim().toLowerCase();
+  const filtered = catalog.filter((c) => {
+    if (catFilter !== 'ALL' && (c.category || 'tools') !== catFilter) return false;
+    if (q) {
+      const hay = [
+        c.name,
+        c.id,
+        c.summary,
+        c.changelog,
+        c.target_app,
+        c.category,
+        ...(c.permissions || []),
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    return `<div class="notice-bar">没有匹配「${escapeHtml(q || categoryBadgeLabel(catFilter))}」的插件，可尝试切换分类或清空搜索词。</div>`;
+  }
+
+  return filtered
+    .map((c) => {
+      const busy = state.installingPluginKey === c.id;
+      const sigTag = c.signature_verified
+        ? '<span class="meta-tag sig-ok" title="已通过内置 Ed25519 官方公钥签名验签">🛡️ 官方签名认证</span>'
+        : '<span class="meta-tag sig-warn" title="未附带有效官方 Ed25519 签名，安装前将弹出安全确认">⚠ 第三方未签名</span>';
+      let actionBtn = '';
+      if (!c.compatible) {
+        actionBtn = `<span class="meta-tag err">需 PrismDock ≥ v${escapeHtml(c.min_prismdock_version)}</span>`;
+      } else if (c.has_update) {
+        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 更新中...' : `⬆ 更新到 v${escapeHtml(c.version)}`}</button>`;
+      } else if (c.installed) {
+        actionBtn = `<span class="meta-tag ok">✓ 已安装最新 (v${escapeHtml(c.installed_version)})</span>`;
+      } else {
+        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : '⬇ 一键安装'}</button>`;
+      }
+      const badgeChip =
+        c.kind === 'app' && c.badge
+          ? `<span class="meta-tag" style="border-color:${escapeHtml(c.color || '#5b8cff')}55;color:${escapeHtml(c.color || '#5b8cff')};font-weight:700;">${escapeHtml(c.badge)}</span>`
+          : '';
+      return `
+        <div class="plugin-row">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
+              <span>${escapeHtml(c.name)}</span>
+              ${badgeChip}
+              ${sigTag}
+              <span class="meta-tag">${escapeHtml(categoryBadgeLabel(c.category))}</span>
+              <span class="meta-tag">v${escapeHtml(c.version)}</span>
+            </div>
+            <div style="font-size:11.6px;color:var(--text-secondary);line-height:1.48;">${escapeHtml(c.summary)}</div>
+            ${
+              c.changelog
+                ? `<div class="store-changelog">📝 <strong>v${escapeHtml(c.version)} 更新说明：</strong>${escapeHtml(c.changelog)}</div>`
+                : ''
+            }
+            <div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap;">
+              ${(c.permissions || []).map((pm) => `<span class="meta-tag" title="${escapeHtml(describePermission(pm))}">权限: ${escapeHtml(pm)}</span>`).join('')}
+              ${c.size_bytes ? `<span class="meta-tag">${(c.size_bytes / 1024).toFixed(1)} KB</span>` : ''}
+              <span class="meta-tag">${escapeHtml(c.registry_name || '')}</span>
+            </div>
+          </div>
+          <div style="flex-shrink:0;">${actionBtn}</div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function updateStoreSearch(val) {
+  state.storeSearchQuery = String(val || '');
+  const listEl = document.getElementById('storeCatalogList');
+  if (listEl) {
+    listEl.innerHTML = buildStoreCatalogCardsHtml();
+  }
+}
+
+function setStoreCategory(cat) {
+  state.storeCategoryFilter = cat || 'ALL';
+  renderPluginModal();
+}
+
 function renderPluginModal() {
   const body = document.getElementById('pluginModalBody');
+  if (!body) return;
   const tab = state.pluginModalTab || 'installed';
   const updatesList = state.pluginCatalog?.updates_available || [];
   const updatesById = new Map(updatesList.map((u) => [u.id, u]));
@@ -57,13 +251,15 @@ function renderPluginModal() {
     </div>
   `;
 
+  const trustHtml = renderPluginTrustPrompt();
+
   if (tab === 'store') {
-    const catalog = state.pluginCatalog?.catalog || [];
     const errors = state.pluginCatalog?.errors || [];
+    const catalog = state.pluginCatalog?.catalog || [];
     const regHtml = state.showRegistryEditor
       ? `
         <div class="plugin-install-box" style="margin-bottom:10px;">
-          <div style="font-weight:600;font-size:12.4px;">⚙ 已配置的插件市场 / 更新源（公开源 & 私有源）</div>
+          <div style="font-weight:600;font-size:12.4px;">⚙ 已配置的插件市场 / 更新源（公开源 & 私有源 / R2 CDN）</div>
           ${
             state.pluginRegistries.length
               ? state.pluginRegistries
@@ -87,11 +283,11 @@ function renderPluginModal() {
           <div class="form-grid">
             <div class="form-field">
               <label>源名称</label>
-              <input id="regAddName" placeholder="例如：团队私有插件源" />
+              <input id="regAddName" placeholder="例如：R2 CDN 镜像 / 团队私有源" />
             </div>
             <div class="form-field">
               <label>registry.json 地址（https://）</label>
-              <input id="regAddUrl" placeholder="https://example.com/registry.json" />
+              <input id="regAddUrl" placeholder="https://plugins.yourdomain.com/registry.json" />
             </div>
           </div>
           <div class="form-field">
@@ -115,54 +311,43 @@ function renderPluginModal() {
           .join('')
       : '';
 
-    const catalogHtml = state.checkingPluginUpdates
-      ? `<div class="probe-banner"><span class="spinner"></span><span>正在通过全局网络通道拉取在线插件目录与更新信息...</span></div>`
-      : catalog.length
-        ? catalog
-            .map((c) => {
-              const busy = state.installingPluginKey === c.id;
-              let actionBtn = '';
-              if (!c.compatible) {
-                actionBtn = `<span class="meta-tag err">需 PrismDock ≥ v${escapeHtml(c.min_prismdock_version)}</span>`;
-              } else if (c.has_update) {
-                actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="installCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 更新中...' : `⬆ 更新到 v${escapeHtml(c.version)}`}</button>`;
-              } else if (c.installed) {
-                actionBtn = `<span class="meta-tag ok">✓ 已安装最新 (v${escapeHtml(c.installed_version)})</span>`;
-              } else {
-                actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="installCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : '⬇ 一键安装'}</button>`;
-              }
-              return `
-                <div class="plugin-row">
-                  <div>
-                    <div style="font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
-                      <span>${escapeHtml(c.name)}</span>
-                      ${c.kind === 'app' ? '<span class="meta-tag ok">应用提供者</span>' : '<span class="meta-tag">功能扩展</span>'}
-                      ${c.verified ? '<span class="meta-tag ok">✓ 官方认证</span>' : ''}
-                      <span class="meta-tag">v${escapeHtml(c.version)}</span>
-                      <span class="meta-tag">${escapeHtml(c.registry_name || '')}</span>
-                    </div>
-                    <div style="font-size:11.6px;color:var(--text-secondary);line-height:1.48;">${escapeHtml(c.summary)}</div>
-                    <div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap;">
-                      ${(c.permissions || []).map((pm) => `<span class="meta-tag">权限: ${escapeHtml(pm)}</span>`).join('')}
-                      ${c.size_bytes ? `<span class="meta-tag">${(c.size_bytes / 1024).toFixed(1)} KB</span>` : ''}
-                    </div>
-                  </div>
-                  <div style="flex-shrink:0;">${actionBtn}</div>
-                </div>
-              `;
-            })
-            .join('')
-        : `<div class="notice-bar">点击右上角「🔄 检查市场与更新」拉取官方/自定义插件源目录；也可切换到「📥 本地 ZIP / URL 安装」直接导入离线插件包。</div>`;
+    const catCounts = new Map();
+    for (const c of catalog) {
+      const k = c.category || 'tools';
+      catCounts.set(k, (catCounts.get(k) || 0) + 1);
+    }
+
+    const filterBarHtml = `
+      <div class="store-toolbar">
+        <div class="store-search-wrap">
+          <input
+            id="storeSearchInput"
+            class="store-search-input"
+            placeholder="🔍 搜索插件名称、简介、平台或权限…"
+            value="${escapeHtml(state.storeSearchQuery || '')}"
+            oninput="updateStoreSearch(this.value)"
+          />
+        </div>
+        <div class="filter-row" style="margin:0;">
+          ${STORE_CATEGORIES.map((cat) => {
+            const cnt = cat.id === 'ALL' ? catalog.length : catCounts.get(cat.id) || 0;
+            return `<button class="chip ${state.storeCategoryFilter === cat.id ? 'active' : ''}" onclick="setStoreCategory('${cat.id}')">${cat.label}${catalog.length ? ` (${cnt})` : ''}</button>`;
+          }).join('')}
+        </div>
+      </div>
+    `;
 
     body.innerHTML = `
       ${tabsHtml}
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:11.5px;color:var(--text-secondary);">
-        <span>当前已配置 ${state.pluginRegistries.filter((r) => r.enabled).length} 个启用中的插件源（复用系统设置中的下载网络通道）。</span>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:11.5px;color:var(--text-secondary);">
+        <span>当前已启用 ${state.pluginRegistries.filter((r) => r.enabled).length} 个插件源 · 官方包自动通过内置 <strong>Ed25519 公钥</strong> 验证完整性。</span>
         <button class="btn btn-xs" onclick="state.showRegistryEditor=!state.showRegistryEditor;renderPluginModal()">⚙ 管理插件源</button>
       </div>
       ${regHtml}
+      ${trustHtml}
       ${errHtml}
-      ${catalogHtml}
+      ${filterBarHtml}
+      <div id="storeCatalogList" style="display:flex;flex-direction:column;gap:8px;">${buildStoreCatalogCardsHtml()}</div>
     `;
     return;
   }
@@ -172,15 +357,16 @@ function renderPluginModal() {
     const busyUrl = state.installingPluginKey === '__url__';
     body.innerHTML = `
       ${tabsHtml}
+      ${trustHtml}
       <div class="plugin-install-box" style="margin-bottom:10px;">
-        <div style="font-weight:600;font-size:12.6px;">📦 方式 1：本地 .zip 插件包热安装 / 覆盖升级</div>
+        <div style="font-weight:600;font-size:12.6px;">📦 方式 1：本地 .zip 插件包安全预检与热安装</div>
         <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.5;">
-          支持官方发行包或自研私有插件 <code>.zip</code>。安装至 <code>data/plugins/</code> 后<strong>无需重启立即生效</strong>；覆盖升级时自动保留插件内的 <code>settings.json</code> 与 <code>workspace/</code>。
+          选择 <code>.zip</code> 后会先<strong>静态读取 manifest 与权限清单</strong>（不执行任何代码），经您确认后解压至 <code>data/plugins/</code> 立即生效；覆盖升级自动保留 <code>settings.json</code> 与 <code>workspace/</code>。
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <input id="plgZipFile" type="file" accept=".zip" style="font-size:12px;flex:1;" />
-          <button class="btn btn-primary btn-sm" ${busyZip ? 'disabled' : ''} onclick="installPluginFromZipFile()">
-            ${busyZip ? '<span class="spinner spinner-sm"></span> 安装中...' : '⚡ 立即安装 / 升级'}
+          <button class="btn btn-primary btn-sm" ${busyZip ? 'disabled' : ''} onclick="inspectAndPromptLocalZip()">
+            ${busyZip ? '<span class="spinner spinner-sm"></span> 检测中...' : '🛡 安全预检并安装'}
           </button>
         </div>
       </div>
@@ -191,12 +377,18 @@ function renderPluginModal() {
           <label>插件 .zip 下载地址（https://）</label>
           <input id="plgInstallUrl" placeholder="https://github.com/.../releases/download/.../plugin-1.1.0.zip" />
         </div>
-        <div class="form-field">
-          <label>期望 SHA-256 校验值（选填，留空跳过强校验）</label>
-          <input id="plgInstallSha" placeholder="64 位十六进制 SHA-256" />
+        <div class="form-grid">
+          <div class="form-field">
+            <label>期望 SHA-256 校验值（选填）</label>
+            <input id="plgInstallSha" placeholder="64 位十六进制 SHA-256" />
+          </div>
+          <div class="form-field">
+            <label>官方 Ed25519 签名（选填，用于强验签）</label>
+            <input id="plgInstallSig" placeholder="Base64 签名字符串" />
+          </div>
         </div>
         <div style="display:flex;justify-content:flex-end;">
-          <button class="btn btn-primary btn-sm" ${busyUrl ? 'disabled' : ''} onclick="installPluginFromUrlInput()">
+          <button class="btn btn-primary btn-sm" ${busyUrl ? 'disabled' : ''} onclick="promptInstallPluginFromUrl()">
             ${busyUrl ? '<span class="spinner spinner-sm"></span> 下载并安装中...' : '⬇ 下载并热安装'}
           </button>
         </div>
@@ -216,6 +408,7 @@ function renderPluginModal() {
   );
   body.innerHTML = `
     ${tabsHtml}
+    ${trustHtml}
     <div class="filter-row">
       ${filterApps
         .map(
@@ -234,7 +427,7 @@ function renderPluginModal() {
             <div style="font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
               <span>${escapeHtml(p.name)}</span>
               ${p.kind === 'app' ? '<span class="meta-tag ok">应用提供者</span>' : '<span class="meta-tag">功能扩展</span>'}
-              ${p.source === 'builtin' ? '<span class="meta-tag">内置</span>' : '<span class="meta-tag">用户安装</span>'}
+              ${p.source === 'builtin' ? '<span class="meta-tag">内置</span>' : p.signature_verified ? '<span class="meta-tag sig-ok">🛡️ 官方签名</span>' : '<span class="meta-tag">用户安装</span>'}
               ${p.is_private ? '<span class="meta-tag" style="color:var(--amber);">🔒 私有</span>' : ''}
               ${appPill(p.target_app)}
               <span class="meta-tag">v${escapeHtml(p.version)}</span>
@@ -244,8 +437,8 @@ function renderPluginModal() {
             <div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
               ${p.home_url ? `<span class="meta-tag">${escapeHtml(p.home_url)}</span>` : ''}
               ${(p.cookie_domains || []).length ? `<span class="meta-tag">cookie: ${escapeHtml(p.cookie_domains.join(', '))}</span>` : ''}
-              ${(p.permissions || []).map((pm) => `<span class="meta-tag">权限: ${escapeHtml(pm)}</span>`).join('')}
-              ${upd ? `<button class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="installCatalogPlugin('${escapeHtml(p.id)}')">${busy ? '更新中...' : `⬆ 在线更新到 v${escapeHtml(upd.version)}`}</button>` : ''}
+              ${(p.permissions || []).map((pm) => `<span class="meta-tag" title="${escapeHtml(describePermission(pm))}">权限: ${escapeHtml(pm)}</span>`).join('')}
+              ${upd ? `<button class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(p.id)}')">${busy ? '更新中...' : `⬆ 在线更新到 v${escapeHtml(upd.version)}`}</button>` : ''}
               ${p.enabled && p.loaded && p.ui_entry ? `<button class="btn btn-xs btn-primary" onclick="closeModal('pluginModal').then(()=>openPluginWorkbench('${escapeHtml(p.id)}'))">🚀 打开工作台</button>` : ''}
               ${p.can_uninstall ? `<button class="btn btn-xs btn-danger" onclick="uninstallUserPlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')">🗑 卸载</button>` : ''}
             </div>
@@ -256,7 +449,7 @@ function renderPluginModal() {
       })
       .join('')}
     <div class="notice-bar">
-      📐 <strong>开放插件与安全隔离契约</strong>：内置基础插件位于 <code>plugins/</code>，市场/用户安装插件位于 <code>data/plugins/</code>（主程序升级 100% 保留）。所有插件 DPAPI 密钥严格按 <code>plugin:&lt;id&gt;:*</code> 命名空间隔离。
+      📐 <strong>开放插件与安全隔离契约</strong>：内置基础插件位于 <code>plugins/</code>，市场/用户安装插件位于 <code>data/plugins/</code>（主程序升级 100% 保留）。所有插件 DPAPI 密钥严格按 <code>plugin:&lt;id&gt;:*</code> 命名空间隔离，官方商店包支持 Ed25519 数字签名校验。
     </div>
   `;
 }
@@ -294,6 +487,33 @@ async function checkPluginStoreUpdates(silent = false) {
   }
 }
 
+function requestInstallCatalogPlugin(pluginId) {
+  const item = (state.pluginCatalog?.catalog || []).find((c) => c.id === pluginId);
+  if (!item || !item.download_url) {
+    toast('未找到该插件的下载地址，请重新刷新市场');
+    return;
+  }
+  if (item.signature_verified) {
+    installCatalogPlugin(pluginId);
+    return;
+  }
+  state.pendingPluginTrust = {
+    mode: 'catalog',
+    id: item.id,
+    name: item.name,
+    version: item.version,
+    description: item.summary,
+    permissions: item.permissions || [],
+    sha256: item.sha256 || '',
+    signature_verified: false,
+    compatible: item.compatible !== false,
+    min_prismdock_version: item.min_prismdock_version || '',
+    sourceLabel: item.registry_name || '第三方插件源',
+    busyKey: item.id,
+  };
+  renderPluginModal();
+}
+
 async function installCatalogPlugin(pluginId) {
   const item = (state.pluginCatalog?.catalog || []).find((c) => c.id === pluginId);
   if (!item || !item.download_url) {
@@ -306,10 +526,13 @@ async function installCatalogPlugin(pluginId) {
     const res = await api('POST', '/api/plugins/install', {
       url: item.download_url,
       sha256: item.sha256 || '',
+      signature_ed25519: item.signature_ed25519 || '',
       registry_id: item.registry_id || '',
     });
+    state.pendingPluginTrust = null;
     const verb = res.upgraded ? '在线升级' : '安装';
-    toast(`✅ 已完成${verb}：${res.plugin.name} v${res.plugin.version}`);
+    const sigMsg = res.signature_verified ? '（🛡️ Ed25519 验签通过）' : '';
+    toast(`✅ 已完成${verb}：${res.plugin.name} v${res.plugin.version}${sigMsg}`);
     await refreshBootstrap(true);
     await checkPluginStoreUpdates(true);
   } catch (err) {
@@ -320,7 +543,7 @@ async function installCatalogPlugin(pluginId) {
   }
 }
 
-async function installPluginFromZipFile() {
+async function inspectAndPromptLocalZip() {
   const inp = document.getElementById('plgZipFile');
   const file = inp?.files?.[0];
   if (!file) {
@@ -336,44 +559,108 @@ async function installPluginFromZipFile() {
       reader.onerror = () => reject(new Error('读取本地文件失败'));
       reader.readAsDataURL(file);
     });
-    const res = await api('POST', '/api/plugins/install', {
+    const info = await api('POST', '/api/plugins/inspect', { zip_base64: b64 });
+    state.pendingPluginTrust = {
+      mode: 'zip',
+      id: info.id,
+      name: info.name,
+      version: info.version,
+      description: info.description,
+      permissions: info.permissions || [],
+      sha256: info.sha256 || '',
+      signature_verified: Boolean(info.signature_verified),
+      compatible: info.compatible !== false,
+      min_prismdock_version: info.min_prismdock_version || '',
+      sourceLabel: `本地文件: ${file.name}`,
       zip_base64: b64,
       filename: file.name,
-    });
-    const verb = res.upgraded ? '热升级' : '热安装';
-    toast(`✅ ${verb}成功：${res.plugin.name} v${res.plugin.version}`);
-    state.pluginModalTab = 'installed';
-    await refreshBootstrap(true);
-    renderPluginModal();
+      busyKey: '__zip__',
+    };
   } catch (err) {
-    toast(`安装失败: ${err.message}`);
+    toast(`预检失败: ${err.message}`);
   } finally {
     state.installingPluginKey = '';
     if (document.getElementById('pluginModal')?.classList.contains('open')) renderPluginModal();
   }
 }
 
-async function installPluginFromUrlInput() {
+function promptInstallPluginFromUrl() {
   const url = (document.getElementById('plgInstallUrl')?.value || '').trim();
   const sha = (document.getElementById('plgInstallSha')?.value || '').trim();
+  const sig = (document.getElementById('plgInstallSig')?.value || '').trim();
   if (!url) {
     toast('请输入插件包下载地址');
     return;
   }
-  state.installingPluginKey = '__url__';
+  state.pendingPluginTrust = {
+    mode: 'url',
+    id: '',
+    name: '远程 HTTPS 插件包',
+    version: '',
+    description: `将从 ${url} 下载插件包并在本地加载。`,
+    permissions: [],
+    sha256: sha,
+    signature_ed25519: sig,
+    signature_verified: false,
+    compatible: true,
+    sourceLabel: url,
+    url,
+    busyKey: '__url__',
+  };
   renderPluginModal();
-  try {
-    const res = await api('POST', '/api/plugins/install', { url, sha256: sha });
-    const verb = res.upgraded ? '热升级' : '热安装';
-    toast(`✅ ${verb}成功：${res.plugin.name} v${res.plugin.version}`);
-    state.pluginModalTab = 'installed';
-    await refreshBootstrap(true);
+}
+
+async function confirmPendingPluginInstall() {
+  const t = state.pendingPluginTrust;
+  if (!t) return;
+  if (t.mode === 'catalog') {
+    await installCatalogPlugin(t.id);
+    return;
+  }
+  if (t.mode === 'zip') {
+    state.installingPluginKey = '__zip__';
     renderPluginModal();
-  } catch (err) {
-    toast(`安装失败: ${err.message}`);
-  } finally {
-    state.installingPluginKey = '';
-    if (document.getElementById('pluginModal')?.classList.contains('open')) renderPluginModal();
+    try {
+      const res = await api('POST', '/api/plugins/install', {
+        zip_base64: t.zip_base64,
+        filename: t.filename || 'upload.zip',
+        sha256: t.sha256 || '',
+      });
+      state.pendingPluginTrust = null;
+      const verb = res.upgraded ? '热升级' : '热安装';
+      toast(`✅ ${verb}成功：${res.plugin.name} v${res.plugin.version}`);
+      state.pluginModalTab = 'installed';
+      await refreshBootstrap(true);
+      renderPluginModal();
+    } catch (err) {
+      toast(`安装失败: ${err.message}`);
+    } finally {
+      state.installingPluginKey = '';
+      if (document.getElementById('pluginModal')?.classList.contains('open')) renderPluginModal();
+    }
+    return;
+  }
+  if (t.mode === 'url') {
+    state.installingPluginKey = '__url__';
+    renderPluginModal();
+    try {
+      const res = await api('POST', '/api/plugins/install', {
+        url: t.url,
+        sha256: t.sha256 || '',
+        signature_ed25519: t.signature_ed25519 || '',
+      });
+      state.pendingPluginTrust = null;
+      const verb = res.upgraded ? '热升级' : '热安装';
+      toast(`✅ ${verb}成功：${res.plugin.name} v${res.plugin.version}`);
+      state.pluginModalTab = 'installed';
+      await refreshBootstrap(true);
+      renderPluginModal();
+    } catch (err) {
+      toast(`安装失败: ${err.message}`);
+    } finally {
+      state.installingPluginKey = '';
+      if (document.getElementById('pluginModal')?.classList.contains('open')) renderPluginModal();
+    }
   }
 }
 
@@ -557,4 +844,3 @@ async function togglePlugin(pluginId, enabled) {
     toast(`切换插件失败: ${err.message}`);
   }
 }
-

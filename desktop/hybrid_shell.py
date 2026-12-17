@@ -3,248 +3,48 @@
 Provides a native Windows single-window dual-engine workspace using Microsoft's
 official WebView2 WinForms SDK (bundled with pywebview) with ZERO Electron bloat:
 - Left pane: PrismDock UI (316px sidebar in embedded split mode; expands to 100%
-  width for Workbench management, Fingerprint-Chromium profiles, modals, and PIN lock).
+  width for Workbench management, independent browser profiles, modals, and PIN lock).
 - Right top strip: 42px modern HTML/CSS topbar (`ui/topbar.html`) sharing the
-  main UI CoreWebView2Environment + native Win11 rounded floating quota popover
-  (`ui/popover.html`, shown via SWP_NOACTIVATE so it never steals chat focus).
-- Right stage: Isolated per-profile CoreWebView2Environment containers, each with:
-  * Independent UserDataFolder (`data/profiles/<id>/webview2_data`)
-  * Independent Clash or custom proxy (`--proxy-server=...`)
-  * Per-network / same-exit-IP concurrency guard + global cap
-  * Native background idle suspend (`CoreWebView2.TrySuspendAsync` / `Resume`)
-  * WebRTC leak guard (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`)
-  * Bounded 32 MB disk cache (`--disk-cache-size=33554432`)
-  * CDP timezone & locale alignment (`Emulation.setTimezoneOverride` / `setLocaleOverride`)
-  * Native `CoreWebView2.CookieManager` domain-filtered Cookie injection
-  * Native `CoreWebView2.WebResourceResponseReceived` passive quota capture
-  * Native Windows System Tray (`NotifyIcon`) with minimize-to-tray on close
+  main UI CoreWebView2Environment + native Win11 rounded floating popover
+  (`ui/popover.html`, shown via SWP_NOACTIVATE for quota details & Alt+S quick switcher).
+- Right stage: Isolated per-profile CoreWebView2Environment containers, each with
+  independent UserDataFolder, independent proxy, concurrency guard, native idle suspend,
+  WebRTC leak guard, CDP timezone/locale alignment, CookieManager injection/export,
+  and passive plugin-whitelisted response capture.
+
+Delegates Win32/CLR/UI hardening to `desktop.win32_helpers`, CookieManager & passive
+listeners to `desktop.embedded_cookies`, and system tray popup to `desktop.tray_controller`.
 """
 
 from __future__ import annotations
 
-import ctypes
 import json
-import os
-import sys
 import threading
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-SIDEBAR_SPLIT_WIDTH = 316
-DRAWER_SPLIT_WIDTH = 340
-TOPBAR_HEIGHT = 42
-
-SKIP_STATIC_EXTENSIONS: tuple[str, ...] = (
-    ".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
-    ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".map", ".mp4", ".webm",
-    ".mp3", ".wav", ".pdf", ".wasm",
+from desktop.embedded_cookies import (
+    attach_passive_quota_listener,
+    export_container_cookies,
+    inject_wv2_cookies,
+)
+from desktop.tray_controller import TrayController
+from desktop.win32_helpers import (
+    DRAWER_SPLIT_WIDTH,
+    SIDEBAR_SPLIT_WIDTH,
+    THEME_BG,
+    THEME_POPOVER_BG,
+    TOPBAR_HEIGHT,
+    apply_win11_rounded_corners,
+    configure_app_ui_webview,
+    create_app_icon,
+    enable_high_dpi,
+    load_clr_webview2,
+    show_window_no_activate,
 )
 
-SKIP_CONTENT_TYPE_PREFIXES: tuple[str, ...] = (
-    "image/",
-    "font/",
-    "audio/",
-    "video/",
-    "text/css",
-    "application/javascript",
-    "text/javascript",
-    "application/octet-stream",
-)
-
-# Allowed native text-editing context menu items inside PrismDock's own UI inputs/selections.
-# Browser-only items (back/forward/reload/print/save/inspect/viewSource/webCapture) are stripped
-# so PrismDock's own UI feels like a native Windows desktop application, while user AI site
-# containers remain 100% untouched standard browsers.
-APP_UI_ALLOWED_CTX_ITEMS: frozenset[str] = frozenset(
-    {
-        "undo",
-        "redo",
-        "cut",
-        "copy",
-        "paste",
-        "pasteandmatchstyle",
-        "delete",
-        "selectall",
-    }
-)
-
-THEME_BG = {
-    "dark": (12, 14, 19),
-    "light": (242, 244, 248),
-}
-
-THEME_POPOVER_BG = {
-    "dark": (21, 25, 34),
-    "light": (255, 255, 255),
-}
-
-# Win32 constants for non-activating floating popover + Win11 rounded shadow
-SWP_NOACTIVATE = 0x0010
-SWP_SHOWWINDOW = 0x0040
-SWP_NOOWNERZORDER = 0x0200
-HWND_TOP = 0
-DWMWA_WINDOW_CORNER_PREFERENCE = 33
-DWMWCP_ROUND = 2
-
-
-def _enable_high_dpi() -> None:
-    if sys.platform != "win32":
-        return
-    try:
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-    except Exception:
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except Exception:
-            pass
-
-
-def _apply_win11_rounded_corners(hwnd: int) -> None:
-    if sys.platform != "win32" or not hwnd:
-        return
-    try:
-        pref = ctypes.c_int(DWMWCP_ROUND)
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(
-            ctypes.c_void_p(hwnd),
-            ctypes.c_uint(DWMWA_WINDOW_CORNER_PREFERENCE),
-            ctypes.byref(pref),
-            ctypes.sizeof(pref),
-        )
-    except Exception:
-        pass
-
-
-def _show_window_no_activate(hwnd: int, x: int, y: int, w: int, h: int) -> None:
-    if sys.platform != "win32" or not hwnd:
-        return
-    try:
-        ctypes.windll.user32.SetWindowPos(
-            ctypes.c_void_p(hwnd),
-            ctypes.c_void_p(HWND_TOP),
-            int(x),
-            int(y),
-            int(w),
-            int(h),
-            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
-        )
-    except Exception:
-        pass
-
-
-def _is_static_asset_url(url: str) -> bool:
-    base = url.split("?", 1)[0].split("#", 1)[0].lower()
-    return base.endswith(SKIP_STATIC_EXTENSIONS)
-
-
-def _load_clr_webview2() -> dict[str, Any]:
-    """Load WinForms + Microsoft.Web.WebView2 assemblies from pywebview's bundled lib."""
-    import webview  # type: ignore[import-not-found]
-    import clr  # type: ignore[import-not-found]
-
-    lib_dir = Path(webview.__file__).resolve().parent / "lib"
-    if not lib_dir.exists() and getattr(sys, "_MEIPASS", None):
-        meipass_lib = Path(sys._MEIPASS) / "webview" / "lib"
-        if meipass_lib.exists():
-            lib_dir = meipass_lib
-    arch_dir = "win-x64" if sys.maxsize > 2**32 else "win-x86"
-    native_dir = lib_dir / "runtimes" / arch_dir / "native"
-    if native_dir.exists():
-        os.environ["PATH"] = f"{native_dir}{os.pathsep}{os.environ.get('PATH', '')}"
-        if hasattr(os, "add_dll_directory"):
-            os.add_dll_directory(str(native_dir))
-
-    if str(lib_dir) not in sys.path:
-        sys.path.append(str(lib_dir))
-
-    clr.AddReference("System.Windows.Forms")
-    clr.AddReference("System.Drawing")
-    clr.AddReference(str(lib_dir / "Microsoft.Web.WebView2.Core.dll"))
-    clr.AddReference(str(lib_dir / "Microsoft.Web.WebView2.WinForms.dll"))
-
-    from System import Action, DateTimeOffset  # type: ignore[import-not-found]
-    from System.Drawing import (  # type: ignore[import-not-found]
-        Bitmap,
-        Color,
-        Graphics,
-        Icon,
-        Point,
-        PointF,
-        Rectangle,
-        Size,
-        SolidBrush,
-    )
-    from System.Drawing.Drawing2D import (  # type: ignore[import-not-found]
-        LinearGradientBrush,
-        SmoothingMode,
-    )
-    from System.IO import StreamReader  # type: ignore[import-not-found]
-    from System.Text import Encoding  # type: ignore[import-not-found]
-    from System.Threading import ApartmentState, Thread as NetThread, ThreadStart  # type: ignore[import-not-found]
-    from System.Windows.Forms import (  # type: ignore[import-not-found]
-        Application,
-        ContextMenuStrip,
-        Cursor,
-        DockStyle,
-        Form,
-        FormBorderStyle,
-        FormStartPosition,
-        FormWindowState,
-        MouseButtons,
-        NotifyIcon,
-        Panel,
-        Screen,
-        Timer as WinTimer,
-        ToolStripMenuItem,
-        ToolStripSeparator,
-        ToolTipIcon,
-    )
-    from Microsoft.Web.WebView2.Core import (  # type: ignore[import-not-found]
-        CoreWebView2Environment,
-        CoreWebView2EnvironmentOptions,
-    )
-    from Microsoft.Web.WebView2.WinForms import WebView2  # type: ignore[import-not-found]
-
-    return {
-        "Action": Action,
-        "DateTimeOffset": DateTimeOffset,
-        "Bitmap": Bitmap,
-        "Color": Color,
-        "Graphics": Graphics,
-        "Icon": Icon,
-        "Point": Point,
-        "PointF": PointF,
-        "Rectangle": Rectangle,
-        "Size": Size,
-        "SolidBrush": SolidBrush,
-        "LinearGradientBrush": LinearGradientBrush,
-        "SmoothingMode": SmoothingMode,
-        "StreamReader": StreamReader,
-        "Encoding": Encoding,
-        "ApartmentState": ApartmentState,
-        "NetThread": NetThread,
-        "ThreadStart": ThreadStart,
-        "Application": Application,
-        "ContextMenuStrip": ContextMenuStrip,
-        "Cursor": Cursor,
-        "DockStyle": DockStyle,
-        "Form": Form,
-        "FormBorderStyle": FormBorderStyle,
-        "FormStartPosition": FormStartPosition,
-        "FormWindowState": FormWindowState,
-        "MouseButtons": MouseButtons,
-        "NotifyIcon": NotifyIcon,
-        "Panel": Panel,
-        "Screen": Screen,
-        "WinTimer": WinTimer,
-        "ToolStripMenuItem": ToolStripMenuItem,
-        "ToolStripSeparator": ToolStripSeparator,
-        "ToolTipIcon": ToolTipIcon,
-        "CoreWebView2Environment": CoreWebView2Environment,
-        "CoreWebView2EnvironmentOptions": CoreWebView2EnvironmentOptions,
-        "WebView2": WebView2,
-    }
+# Backwards-compatible symbol re-export used by desktop/app.py selftest
+_load_clr_webview2 = load_clr_webview2
 
 
 class HybridDesktopShell:
@@ -291,18 +91,18 @@ class HybridDesktopShell:
         self._popover_form: Any = None
         self._popover_wv: Any = None
         self._popover_visible = False
-        self._tray_menu_form: Any = None
-        self._tray_menu_wv: Any = None
-        self._tray_icon: Any = None
-        self._tray_lock_item: Any = None
         self._app_icon: Any = None
-        self._tray_tip_shown = bool(tray_tip_shown)
-        self._on_tray_tip_shown = on_tray_tip_shown
+        self._tray = TrayController(
+            self,
+            tray_tip_shown=tray_tip_shown,
+            on_tray_tip_shown=on_tray_tip_shown,
+        )
         self._sidebar_open = bool(embedded_sidebar_open)
         self._drawer_pinned = bool(embedded_drawer_pinned)
         self._drawer_open = bool(embedded_drawer_pinned)
         self._force_exit = False
         self._active_timers: list[Any] = []
+        self._ui_event_refs: list[Any] = []
 
         self._lock = threading.RLock()
         self._embedded_controls: dict[str, dict[str, Any]] = {}
@@ -314,6 +114,9 @@ class HybridDesktopShell:
 
     def set_lock_callback(self, callback: Callable[[], Any] | None) -> None:
         self._lock_callback = callback
+
+    def _create_app_icon(self) -> Any:
+        return create_app_icon(self._net)
 
     # ---------------- Thread-safe UI Thread Marshaling ----------------
 
@@ -464,11 +267,8 @@ class HybridDesktopShell:
             layout_changed = True
 
         def _sync() -> None:
-            if self._tray_lock_item is not None:
-                self._tray_lock_item.Visible = bool(self._pin_enabled)
             if layout_changed and self._embedded_visible:
                 self._apply_split_layout(True)
-            # Apply suspend/resume immediately according to updated bg_suspend_enabled
             if self._bg_suspend_enabled:
                 self._suspend_hidden_embedded_on_ui()
             else:
@@ -484,14 +284,9 @@ class HybridDesktopShell:
 
         def _exit_on_ui() -> None:
             self._hide_popover_on_ui()
-            if self._tray_icon is not None:
-                try:
-                    self._tray_icon.Visible = False
-                except Exception:
-                    pass
+            self._tray.hide_icon()
             if self._form is not None and not self._form.IsDisposed:
                 try:
-                    # Hide immediately so no unpainted ghost window frame lingers during WebView2 teardown
                     self._form.Hide()
                 except Exception:
                     pass
@@ -507,8 +302,11 @@ class HybridDesktopShell:
         """Restore the window from system tray or taskbar and bring it to foreground."""
         self._post_to_ui(self._restore_from_tray_on_ui)
 
+    def handle_tray_action(self, action: str) -> dict[str, Any]:
+        return self._tray.handle_action(action)
+
     def set_window_mode(self, mode: str) -> dict[str, Any]:
-        """Support workbench vs left-dock mode for independent fingerprint-chromium profiles."""
+        """Support workbench vs left-dock mode for independent browser profiles."""
         def _apply() -> dict[str, Any]:
             from core.window_manager import WindowManager
 
@@ -694,7 +492,7 @@ class HybridDesktopShell:
                 self._resume_entry_on_ui(entry)
 
                 if pending_cookies and entry.get("ready") and entry["wv"].CoreWebView2 is not None:
-                    self._inject_cookies_on_ui(entry["wv"].CoreWebView2, pending_cookies)
+                    inject_wv2_cookies(self._net, entry["wv"].CoreWebView2, pending_cookies)
                     if on_cookies_applied:
                         try:
                             on_cookies_applied()
@@ -705,7 +503,6 @@ class HybridDesktopShell:
                     entry["last_requested_url"] = url
                     entry["wv"].CoreWebView2.Navigate(url)
             else:
-                # 1. Per-network / same-exit-IP concurrency guard (prevents same-IP concurrent risk)
                 same_bucket_ids = [
                     pid
                     for pid, e in self._embedded_controls.items()
@@ -716,7 +513,6 @@ class HybridDesktopShell:
                     self._dispose_embedded_on_ui(victim_id)
                     evicted = victim_id
 
-                # 2. Global memory cap across distinct exits
                 if len(self._embedded_controls) >= max(1, int(max_concurrent)):
                     oldest_id = next(iter(self._embedded_controls.keys()))
                     self._dispose_embedded_on_ui(oldest_id)
@@ -829,7 +625,7 @@ class HybridDesktopShell:
                 return False
             self._resume_entry_on_ui(entry)
             core = entry["wv"].CoreWebView2
-            self._inject_cookies_on_ui(core, cookies)
+            inject_wv2_cookies(self._net, core, cookies)
             core.Reload()
             return True
 
@@ -842,117 +638,12 @@ class HybridDesktopShell:
         user_data_dir: str = "",
         timeout: float = 12.0,
     ) -> dict[str, Any]:
-        """Export cookies from a live or offline isolated WebView2 container via official CookieManager."""
-        done = threading.Event()
-        box: dict[str, Any] = {"cookies": [], "source": "empty", "error": ""}
-
-        def _start() -> None:
-            try:
-                entry = self._embedded_controls.get(profile_id)
-                if entry and entry.get("ready") and entry["wv"].CoreWebView2 is not None:
-                    was_suspended = bool(entry.get("suspended"))
-                    if was_suspended:
-                        self._resume_entry_on_ui(entry)
-                    cm = entry["wv"].CoreWebView2.CookieManager
-                    if cm is None:
-                        box["error"] = "CookieManager 不可用"
-                        done.set()
-                        return
-                    task = cm.GetCookiesAsync("")
-
-                    def on_live_ok(t: Any) -> None:
-                        try:
-                            box["cookies"] = self._serialize_wv2_cookies_on_ui(t.Result)
-                            box["source"] = "live_session"
-                        except Exception as exc:  # noqa: BLE001
-                            box["error"] = str(exc)
-                        finally:
-                            if was_suspended and self._active_profile_id != profile_id:
-                                try:
-                                    self._suspend_hidden_embedded_on_ui()
-                                except Exception:
-                                    pass
-                            done.set()
-
-                    def on_live_err(exc: Any) -> None:
-                        box["error"] = str(exc)
-                        done.set()
-
-                    self._poll_net_task(task, on_live_ok, on_live_err)
-                    return
-
-                # Offline container: read via temporary offscreen WebView2 (zero navigation, zero flicker)
-                udd = Path(user_data_dir) if user_data_dir else None
-                if udd is None or not (udd / "EBWebView").exists():
-                    box["source"] = "empty"
-                    done.set()
-                    return
-
-                temp_wv = self._net["WebView2"]()
-                temp_wv.Location = self._net["Point"](-200, -200)
-                temp_wv.Size = self._net["Size"](1, 1)
-                temp_wv.Visible = True
-                self._form.Controls.Add(temp_wv)
-                temp_wv.CreateControl()
-
-                def _cleanup_temp() -> None:
-                    try:
-                        self._form.Controls.Remove(temp_wv)
-                    except Exception:
-                        pass
-                    try:
-                        if not temp_wv.IsDisposed:
-                            temp_wv.Dispose()
-                    except Exception:
-                        pass
-
-                def on_fail(exc: Any) -> None:
-                    box["error"] = str(exc)
-                    _cleanup_temp()
-                    done.set()
-
-                opts = self._net["CoreWebView2EnvironmentOptions"]()
-                env_task = self._net["CoreWebView2Environment"].CreateAsync(None, str(udd), opts)
-
-                def on_env(t_env: Any) -> None:
-                    if temp_wv.IsDisposed:
-                        on_fail("临时容器已释放")
-                        return
-                    init_task = temp_wv.EnsureCoreWebView2Async(t_env.Result)
-
-                    def on_init(_t_init: Any) -> None:
-                        if temp_wv.IsDisposed or temp_wv.CoreWebView2 is None:
-                            on_fail("CoreWebView2 初始化未完成")
-                            return
-                        cm = temp_wv.CoreWebView2.CookieManager
-                        if cm is None:
-                            on_fail("CookieManager 不可用")
-                            return
-                        ck_task = cm.GetCookiesAsync("")
-
-                        def on_ck(t_ck: Any) -> None:
-                            try:
-                                box["cookies"] = self._serialize_wv2_cookies_on_ui(t_ck.Result)
-                                box["source"] = "offline_webview2"
-                            except Exception as exc:  # noqa: BLE001
-                                box["error"] = str(exc)
-                            finally:
-                                _cleanup_temp()
-                                done.set()
-
-                        self._poll_net_task(ck_task, on_ck, on_fail)
-
-                    self._poll_net_task(init_task, on_init, on_fail)
-
-                self._poll_net_task(env_task, on_env, on_fail)
-            except Exception as exc:  # noqa: BLE001
-                box["error"] = str(exc)
-                done.set()
-
-        self._post_to_ui(_start)
-        if not done.wait(timeout=max(2.0, float(timeout))):
-            return {"cookies": [], "source": "timeout", "error": "读取容器 Cookie 超时，请稍后重试。"}
-        return box
+        return export_container_cookies(
+            self,
+            profile_id,
+            user_data_dir=user_data_dir,
+            timeout=timeout,
+        )
 
     def close_profile(self, profile_id: str) -> bool:
         def _close() -> bool:
@@ -981,7 +672,6 @@ class HybridDesktopShell:
         wv = entry.get("wv")
         if wv is None or wv.IsDisposed or wv.CoreWebView2 is None:
             return
-        # WebView2 requires the control to be hidden before TrySuspendAsync succeeds
         if wv.Visible and self._embedded_visible and self._form.Visible:
             return
         try:
@@ -1041,7 +731,11 @@ class HybridDesktopShell:
             est_h = max(140, min(430, int(explicit_height or 280)))
         else:
             pop_w = int(round(344 * scale))
-            est_h = int(explicit_height) if explicit_height > 0 else (112 + max(1, min(4, int(meter_count))) * 76)
+            est_h = (
+                int(explicit_height)
+                if explicit_height > 0
+                else (112 + max(1, min(4, int(meter_count))) * 76)
+            )
         pop_h = int(round(est_h * scale))
 
         anchor_px_x = int(round(x * scale))
@@ -1055,9 +749,9 @@ class HybridDesktopShell:
         if not pf.IsHandleCreated:
             pf.CreateControl()
         hwnd = int(pf.Handle.ToInt64())
-        _apply_win11_rounded_corners(hwnd)
+        apply_win11_rounded_corners(hwnd)
         self._notify_popover_only_on_ui()
-        _show_window_no_activate(hwnd, px, py, pop_w, pop_h)
+        show_window_no_activate(hwnd, px, py, pop_w, pop_h)
         pf.Visible = True
         self._popover_visible = True
 
@@ -1069,43 +763,6 @@ class HybridDesktopShell:
             except Exception:
                 pass
         self._popover_visible = False
-
-    def _create_app_icon(self) -> Any:
-        """Render a crisp 32x32 PrismDock diamond icon programmatically (zero external .ico file)."""
-        net = self._net
-        bmp = net["Bitmap"](32, 32)
-        g = net["Graphics"].FromImage(bmp)
-        try:
-            g.SmoothingMode = net["SmoothingMode"].AntiAlias
-            rect = net["Rectangle"](2, 2, 28, 28)
-            brush = net["LinearGradientBrush"](
-                rect,
-                net["Color"].FromArgb(75, 123, 255),
-                net["Color"].FromArgb(124, 92, 255),
-                45.0,
-            )
-            try:
-                g.FillEllipse(brush, 2, 2, 28, 28)
-            finally:
-                brush.Dispose()
-
-            white = net["SolidBrush"](net["Color"].White)
-            try:
-                pts = [
-                    net["PointF"](16.0, 7.0),
-                    net["PointF"](24.0, 16.0),
-                    net["PointF"](16.0, 25.0),
-                    net["PointF"](8.0, 16.0),
-                ]
-                g.FillPolygon(white, pts)
-            finally:
-                white.Dispose()
-        finally:
-            g.Dispose()
-
-        icon = net["Icon"].FromHandle(bmp.GetHicon())
-        bmp.Dispose()
-        return icon
 
     def _restore_from_tray_on_ui(self) -> None:
         if self._form is None or self._form.IsDisposed:
@@ -1124,290 +781,7 @@ class HybridDesktopShell:
             self._resume_entry_on_ui(self._embedded_controls[self._active_profile_id])
         self._notify_ui_refresh_on_ui()
 
-    def handle_tray_action(self, action: str) -> dict[str, Any]:
-        """Dispatch an action clicked inside the modern Win11 HTML system tray popup menu."""
-        act = str(action or "").strip().lower()
-
-        def _exec() -> dict[str, Any]:
-            self._hide_tray_menu_on_ui()
-            if act == "hide":
-                return {"ok": True, "action": "hide"}
-            if act == "show":
-                self._restore_from_tray_on_ui()
-                return {"ok": True, "action": "show"}
-            if act == "release_bg":
-                released: list[str] = []
-                for pid in list(self._embedded_controls.keys()):
-                    if pid == self._active_profile_id:
-                        continue
-                    if self._dispose_embedded_on_ui(pid):
-                        released.append(pid)
-                self._notify_ui_refresh_on_ui()
-                return {"ok": True, "action": "release_bg", "released_count": len(released)}
-            if act == "lock":
-                if self._lock_callback is not None:
-                    try:
-                        self._lock_callback()
-                    except Exception:
-                        pass
-                self._restore_from_tray_on_ui()
-                return {"ok": True, "action": "lock"}
-            if act == "exit":
-                self._force_exit = True
-                self._hide_popover_on_ui()
-                if self._tray_icon is not None:
-                    try:
-                        self._tray_icon.Visible = False
-                    except Exception:
-                        pass
-                if self._form is not None and not self._form.IsDisposed:
-                    try:
-                        self._form.Hide()
-                    except Exception:
-                        pass
-                    self._form.Close()
-                try:
-                    self._net["Application"].ExitThread()
-                except Exception:
-                    pass
-                return {"ok": True, "action": "exit"}
-            return {"ok": False, "error": f"unknown tray action: {act}"}
-
-        if act == "exit":
-            self._post_to_ui(_exec)
-            return {"ok": True, "action": "exit"}
-        return self._run_on_ui(_exec) or {"ok": False}
-
-    def _hide_tray_menu_on_ui(self) -> None:
-        if self._tray_menu_form is not None and not self._tray_menu_form.IsDisposed:
-            try:
-                self._tray_menu_form.Hide()
-            except Exception:
-                pass
-
-    def _show_tray_menu_on_ui(self) -> None:
-        mf = self._tray_menu_form
-        if mf is None or mf.IsDisposed:
-            return
-        try:
-            scale = float(self._form.DeviceDpi) / 96.0
-        except Exception:
-            scale = 1.0
-        menu_w = int(round(238 * scale))
-        menu_h = int(round((194 if self._pin_enabled else 160) * scale))
-
-        pos = self._net["Cursor"].Position
-        work = self._net["Screen"].FromPoint(pos).WorkingArea
-        px = min(max(work.Left + 8, pos.X - menu_w + 18), max(work.Left + 8, work.Right - menu_w - 8))
-        py = pos.Y - menu_h - 6
-        if py < work.Top + 8:
-            py = min(work.Bottom - menu_h - 8, pos.Y + 6)
-        py = max(work.Top + 8, py)
-
-        mf.Size = self._net["Size"](menu_w, menu_h)
-        mf.Location = self._net["Point"](int(px), int(py))
-        if not mf.IsHandleCreated:
-            mf.CreateControl()
-        hwnd = int(mf.Handle.ToInt64())
-        _apply_win11_rounded_corners(hwnd)
-
-        # Sync live theme & container counts into the tray popup before showing
-        running_cnt = len(self._embedded_controls)
-        bg_cnt = max(0, running_cnt - (1 if (self._embedded_visible and self._active_profile_id in self._embedded_controls) else 0))
-        payload = json.dumps(
-            {
-                "theme": self._theme,
-                "running_count": running_cnt,
-                "bg_count": bg_cnt,
-                "pin_enabled": bool(self._pin_enabled),
-            }
-        )
-        try:
-            if self._tray_menu_wv is not None and not self._tray_menu_wv.IsDisposed and self._tray_menu_wv.CoreWebView2 is not None:
-                self._tray_menu_wv.CoreWebView2.ExecuteScriptAsync(
-                    f"window.updateTrayState && window.updateTrayState({payload});"
-                )
-        except Exception:
-            pass
-
-        mf.Show()
-        try:
-            ctypes.windll.user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
-        except Exception:
-            pass
-        mf.Activate()
-
-    def _build_tray_icon(self) -> None:
-        net = self._net
-        tray = net["NotifyIcon"]()
-        tray.Text = "PrismDock — 通用多身份隔离工作台"
-        tray.Icon = self._app_icon
-        tray.Visible = True
-        tray.DoubleClick += lambda _s, _e: self._restore_from_tray_on_ui()
-
-        def on_tray_mouse_up(_s: Any, args: Any) -> None:
-            try:
-                if args.Button == net["MouseButtons"].Right:
-                    self._show_tray_menu_on_ui()
-            except Exception:
-                pass
-
-        tray.MouseUp += on_tray_mouse_up
-        self._tray_icon = tray
-        self._tray_lock_item = None
-
-    # ---------------- Internal UI Thread Helpers ----------------
-
-    def _serialize_wv2_cookies_on_ui(self, cookie_list: Any) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        if cookie_list is None:
-            return out
-        for c in cookie_list:
-            try:
-                name = str(c.Name or "").strip()
-                domain = str(c.Domain or "").strip()
-                if not name:
-                    continue
-                same_raw = str(c.SameSite).lower()
-                if "strict" in same_raw:
-                    same_site = "strict"
-                elif "lax" in same_raw:
-                    same_site = "lax"
-                else:
-                    same_site = "no_restriction"
-                item: dict[str, Any] = {
-                    "name": name,
-                    "value": str(c.Value or ""),
-                    "domain": domain,
-                    "path": str(c.Path or "/"),
-                    "httpOnly": bool(c.IsHttpOnly),
-                    "secure": bool(c.IsSecure),
-                    "sameSite": same_site,
-                }
-                if not bool(c.IsSession):
-                    try:
-                        exp_dt = c.Expires
-                        if exp_dt is not None and 1971 <= int(exp_dt.Year) <= 9998:
-                            dt = datetime(
-                                int(exp_dt.Year),
-                                int(exp_dt.Month),
-                                int(exp_dt.Day),
-                                int(exp_dt.Hour),
-                                int(exp_dt.Minute),
-                                int(exp_dt.Second),
-                                tzinfo=timezone.utc,
-                            )
-                            item["expirationDate"] = int(dt.timestamp())
-                    except Exception:
-                        pass
-                out.append(item)
-            except Exception:
-                continue
-        return out
-
-    def _inject_cookies_on_ui(self, core: Any, cookies: list[dict[str, Any]]) -> int:
-        cm = core.CookieManager
-        if cm is None:
-            return 0
-        dto = self._net["DateTimeOffset"]
-        count = 0
-        for item in cookies:
-            try:
-                name = str(item.get("name") or "").strip()
-                domain = str(item.get("domain") or "").strip()
-                if not name or not domain:
-                    continue
-                value = str(item.get("value") or "")
-                path = str(item.get("path") or "/")
-                cookie = cm.CreateCookie(name, value, domain, path)
-                cookie.IsHttpOnly = bool(item.get("http_only", False))
-                cookie.IsSecure = bool(item.get("secure", True))
-                exp = item.get("expires")
-                if isinstance(exp, (int, float)) and exp > 0:
-                    try:
-                        cookie.Expires = dto.FromUnixTimeSeconds(int(exp)).UtcDateTime
-                    except Exception:
-                        pass
-                cm.AddOrUpdateCookie(cookie)
-                count += 1
-            except Exception:
-                continue
-        return count
-
-    def _attach_passive_quota_listener(self, core: Any, entry: dict[str, Any]) -> None:
-        """Passively inspect strictly plugin-whitelisted HTTP responses for quota snapshots."""
-        StreamReader = self._net["StreamReader"]
-        Encoding = self._net["Encoding"]
-
-        def on_response_received(_sender: Any, args: Any) -> None:
-            try:
-                patterns = entry.get("quota_url_patterns") or []
-                callback = entry.get("on_passive_response")
-                if not patterns or callback is None:
-                    return
-
-                req_uri = str(args.Request.Uri or "")
-                if not req_uri or _is_static_asset_url(req_uri):
-                    return
-                if not any(pat in req_uri for pat in patterns):
-                    return
-
-                status = int(args.Response.StatusCode)
-                if status < 200 or status >= 300:
-                    return
-
-                try:
-                    headers = args.Response.Headers
-                    if headers.Contains("Content-Type"):
-                        ctype = str(headers.GetHeader("Content-Type") or "").lower()
-                        if ctype.startswith(SKIP_CONTENT_TYPE_PREFIXES):
-                            return
-                except Exception:
-                    pass
-
-                content_task = args.Response.GetContentAsync()
-
-                def on_stream_ready(completed_task: Any) -> None:
-                    stream = None
-                    reader = None
-                    try:
-                        stream = completed_task.Result
-                        if stream is None:
-                            return
-                        reader = StreamReader(stream, Encoding.UTF8)
-                        body_text = str(reader.ReadToEnd())
-                    except Exception:
-                        return
-                    finally:
-                        try:
-                            if reader is not None:
-                                reader.Dispose()
-                            elif stream is not None:
-                                stream.Dispose()
-                        except Exception:
-                            pass
-
-                    if not body_text:
-                        return
-
-                    pid = entry["profile_id"]
-                    aid = entry.get("app_id", "")
-
-                    def _dispatch_bg() -> None:
-                        try:
-                            updated = bool(callback(pid, aid, req_uri, status, body_text))
-                            if updated:
-                                self.notify_ui_refresh()
-                        except Exception:
-                            pass
-
-                    threading.Thread(target=_dispatch_bg, daemon=True).start()
-
-                self._poll_net_task(content_task, on_stream_ready)
-            except Exception:
-                pass
-
-        core.WebResourceResponseReceived += on_response_received
+    # ---------------- Isolated Container Lifecycle ----------------
 
     def _init_isolated_webview(
         self,
@@ -1460,7 +834,7 @@ class HybridDesktopShell:
 
                 pending = entry.get("pending_cookies") or []
                 if pending:
-                    injected = self._inject_cookies_on_ui(core, pending)
+                    injected = inject_wv2_cookies(self._net, core, pending)
                     entry["pending_cookies"] = []
                     cb = entry.get("on_cookies_applied")
                     if injected > 0 and cb is not None:
@@ -1469,7 +843,7 @@ class HybridDesktopShell:
                         except Exception:
                             pass
 
-                self._attach_passive_quota_listener(core, entry)
+                attach_passive_quota_listener(self, core, entry)
 
                 def on_new_window(_s: Any, args: Any) -> None:
                     try:
@@ -1548,9 +922,7 @@ class HybridDesktopShell:
         self._form.SuspendLayout()
         try:
             if self._embedded_visible:
-                min_w = 960
-                if self._sidebar_open and self._drawer_open:
-                    min_w = 1280
+                min_w = 1280 if (self._sidebar_open and self._drawer_open) else 960
                 if self._form.Width < min_w:
                     self._form.Width = max(1360, min_w)
 
@@ -1566,7 +938,6 @@ class HybridDesktopShell:
                 self._right_panel.Visible = True
                 self._right_panel.Dock = DockStyle.Fill
 
-                # WinForms docks higher-index (Back) controls first, and index 0 (Front) fills remainder
                 self._ui_panel.SendToBack()
                 if self._drawer_panel is not None:
                     self._drawer_panel.SendToBack()
@@ -1591,61 +962,30 @@ class HybridDesktopShell:
 
         self._notify_ui_refresh_on_ui()
 
-    def _notify_drawer_only_on_ui(self) -> None:
+    # ---------------- UI WebView Refresh & Native Palette ----------------
+
+    def _exec_ui_script(self, wv: Any, script: str) -> None:
         try:
-            if (
-                self._drawer_wv is not None
-                and not self._drawer_wv.IsDisposed
-                and self._drawer_wv.CoreWebView2 is not None
-            ):
-                self._drawer_wv.CoreWebView2.ExecuteScriptAsync(
-                    "window.refreshDrawer && window.refreshDrawer();"
-                )
+            if wv is not None and not wv.IsDisposed and wv.CoreWebView2 is not None:
+                wv.CoreWebView2.ExecuteScriptAsync(script)
         except Exception:
             pass
+
+    def _notify_drawer_only_on_ui(self) -> None:
+        self._exec_ui_script(self._drawer_wv, "window.refreshDrawer && window.refreshDrawer();")
 
     def _notify_topbar_only_on_ui(self) -> None:
-        try:
-            if (
-                self._topbar_wv is not None
-                and not self._topbar_wv.IsDisposed
-                and self._topbar_wv.CoreWebView2 is not None
-            ):
-                self._topbar_wv.CoreWebView2.ExecuteScriptAsync(
-                    "window.refreshTopbar && window.refreshTopbar();"
-                )
-        except Exception:
-            pass
+        self._exec_ui_script(self._topbar_wv, "window.refreshTopbar && window.refreshTopbar();")
 
     def _notify_popover_only_on_ui(self) -> None:
-        try:
-            if (
-                self._popover_wv is not None
-                and not self._popover_wv.IsDisposed
-                and self._popover_wv.CoreWebView2 is not None
-            ):
-                self._popover_wv.CoreWebView2.ExecuteScriptAsync(
-                    "window.refreshPopover && window.refreshPopover();"
-                )
-        except Exception:
-            pass
+        self._exec_ui_script(self._popover_wv, "window.refreshPopover && window.refreshPopover();")
 
     def _notify_ui_refresh_on_ui(self) -> None:
         self._notify_topbar_only_on_ui()
         self._notify_drawer_only_on_ui()
         if self._popover_visible:
             self._notify_popover_only_on_ui()
-        try:
-            if (
-                self._ui_wv is not None
-                and not self._ui_wv.IsDisposed
-                and self._ui_wv.CoreWebView2 is not None
-            ):
-                self._ui_wv.CoreWebView2.ExecuteScriptAsync(
-                    "window.refreshBootstrap && window.refreshBootstrap(true);"
-                )
-        except Exception:
-            pass
+        self._exec_ui_script(self._ui_wv, "window.refreshBootstrap && window.refreshBootstrap(true);")
 
     def _rgb(self, rgb: tuple[int, int, int]) -> Any:
         return self._net["Color"].FromArgb(rgb[0], rgb[1], rgb[2])
@@ -1661,36 +1001,21 @@ class HybridDesktopShell:
         try:
             if self._ui_wv is not None and not self._ui_wv.IsDisposed:
                 self._ui_wv.DefaultBackgroundColor = bg
-            if self._topbar_wv is not None and not self._topbar_wv.IsDisposed:
-                self._topbar_wv.DefaultBackgroundColor = bg
-                if self._topbar_wv.CoreWebView2 is not None:
-                    self._topbar_wv.CoreWebView2.ExecuteScriptAsync(
-                        f"window.applyTopbarTheme && window.applyTopbarTheme('{self._theme}');"
-                    )
-            if self._drawer_wv is not None and not self._drawer_wv.IsDisposed:
-                self._drawer_wv.DefaultBackgroundColor = bg
-                if self._drawer_wv.CoreWebView2 is not None:
-                    self._drawer_wv.CoreWebView2.ExecuteScriptAsync(
-                        f"window.applyDrawerTheme && window.applyDrawerTheme('{self._theme}');"
-                    )
+            for wv, fn_name, color in (
+                (self._topbar_wv, "applyTopbarTheme", bg),
+                (self._drawer_wv, "applyDrawerTheme", bg),
+                (self._popover_wv, "applyPopoverTheme", pop_bg),
+            ):
+                if wv is not None and not wv.IsDisposed:
+                    wv.DefaultBackgroundColor = color
+                    self._exec_ui_script(wv, f"window.{fn_name} && window.{fn_name}('{self._theme}');")
             if self._popover_form is not None and not self._popover_form.IsDisposed:
                 self._popover_form.BackColor = pop_bg
-            if self._popover_wv is not None and not self._popover_wv.IsDisposed:
-                self._popover_wv.DefaultBackgroundColor = pop_bg
-                if self._popover_wv.CoreWebView2 is not None:
-                    self._popover_wv.CoreWebView2.ExecuteScriptAsync(
-                        f"window.applyPopoverTheme && window.applyPopoverTheme('{self._theme}');"
-                    )
-            if self._tray_menu_form is not None and not self._tray_menu_form.IsDisposed:
-                self._tray_menu_form.BackColor = pop_bg
-            if self._tray_menu_wv is not None and not self._tray_menu_wv.IsDisposed:
-                self._tray_menu_wv.DefaultBackgroundColor = pop_bg
-                if self._tray_menu_wv.CoreWebView2 is not None:
-                    self._tray_menu_wv.CoreWebView2.ExecuteScriptAsync(
-                        f"window.applyTrayTheme && window.applyTrayTheme('{self._theme}');"
-                    )
+            self._tray.apply_palette(pop_bg, self._theme)
         except Exception:
             pass
+
+    # ---------------- WinForms Main Window Construction ----------------
 
     def _build_form(self) -> Any:
         net = self._net
@@ -1713,7 +1038,6 @@ class HybridDesktopShell:
         form.MinimumSize = Size(320, 540)
         self._form = form
 
-        # Left / Full UI Host Panel
         ui_panel = net["Panel"]()
         ui_panel.Dock = DockStyle.Fill
         self._ui_panel = ui_panel
@@ -1723,13 +1047,11 @@ class HybridDesktopShell:
         ui_panel.Controls.Add(ui_wv)
         self._ui_wv = ui_wv
 
-        # Right Embedded Browser Panel
         right_panel = net["Panel"]()
         right_panel.Dock = DockStyle.Fill
         right_panel.Visible = False
         self._right_panel = right_panel
 
-        # Modern 42px HTML/CSS Topbar (shares UI CoreWebView2Environment)
         nav_bar = net["Panel"]()
         nav_bar.Dock = DockStyle.Top
         nav_bar.Height = TOPBAR_HEIGHT
@@ -1749,7 +1071,6 @@ class HybridDesktopShell:
         nav_bar.SendToBack()
         stage_panel.BringToFront()
 
-        # Right Collapsible Plugin Drawer Panel (visible beside embedded browser)
         drawer_panel = net["Panel"]()
         drawer_panel.Dock = DockStyle.Right
         drawer_panel.Width = DRAWER_SPLIT_WIDTH
@@ -1766,7 +1087,6 @@ class HybridDesktopShell:
         form.Controls.Add(ui_panel)
         ui_panel.BringToFront()
 
-        # Owned Borderless Floating Quota Popover Form (shares UI CoreWebView2Environment)
         popover_form = net["Form"]()
         popover_form.FormBorderStyle = getattr(net["FormBorderStyle"], "None")
         popover_form.ShowInTaskbar = False
@@ -1780,25 +1100,9 @@ class HybridDesktopShell:
         popover_form.Controls.Add(popover_wv)
         self._popover_wv = popover_wv
 
-        # Modern Win11 Rounded Borderless System Tray Popup Menu (shares UI CoreWebView2Environment)
-        tray_menu_form = net["Form"]()
-        tray_menu_form.FormBorderStyle = getattr(net["FormBorderStyle"], "None")
-        tray_menu_form.ShowInTaskbar = False
-        tray_menu_form.TopMost = True
-        tray_menu_form.StartPosition = net["FormStartPosition"].Manual
-        tray_menu_form.Size = Size(238, 168)
-        tray_menu_form.Deactivate += lambda _s, _e: self._hide_tray_menu_on_ui()
-        self._tray_menu_form = tray_menu_form
-
-        tray_menu_wv = net["WebView2"]()
-        tray_menu_wv.Dock = DockStyle.Fill
-        tray_menu_form.Controls.Add(tray_menu_wv)
-        self._tray_menu_wv = tray_menu_wv
-
-        self._build_tray_icon()
+        self._tray.build(self._app_icon)
         self._apply_native_palette()
 
-        # Dismiss floating popover cleanly when main window moves, resizes, or deactivates
         form.LocationChanged += lambda _s, _e: self._hide_popover_on_ui()
 
         def on_size_changed(_s: Any, _e: Any) -> None:
@@ -1823,22 +1127,7 @@ class HybridDesktopShell:
                 self._hide_popover_on_ui()
                 form.Hide()
                 self._suspend_hidden_embedded_on_ui(suspend_all=True)
-                if not self._tray_tip_shown and self._tray_icon is not None:
-                    self._tray_tip_shown = True
-                    if self._on_tray_tip_shown is not None:
-                        try:
-                            self._on_tray_tip_shown()
-                        except Exception:
-                            pass
-                    try:
-                        self._tray_icon.ShowBalloonTip(
-                            2200,
-                            "PrismDock 已收进系统托盘",
-                            "双击托盘图标可随时恢复，右键可彻底退出或释放后台内存。",
-                            net["ToolTipIcon"].Info,
-                        )
-                    except Exception:
-                        pass
+                self._tray.show_minimize_balloon_once()
             elif self._close_action == "taskbar":
                 args.Cancel = True
                 self._hide_popover_on_ui()
@@ -1853,138 +1142,42 @@ class HybridDesktopShell:
                 str(self.ui_storage_dir),
                 ui_opts,
             )
+            self._ui_event_refs = []
 
-            ui_event_refs: list[Any] = []
-            self._ui_event_refs = ui_event_refs
-
-            def _apply_native_app_ui_settings(wv: Any, *, allow_text_menu: bool = False) -> None:
-                core = getattr(wv, "CoreWebView2", None)
-                if core is None:
+            def _init_aux_wv(wv: Any, env: Any, url: str, allow_text_menu: bool, mark_ready: bool = False) -> None:
+                if wv is None or wv.IsDisposed:
                     return
-                devtools_enabled = os.environ.get("PRISMDOCK_DEVTOOLS", "").strip() == "1"
-                try:
-                    settings = core.Settings
-                    for attr, val in (
-                        ("IsStatusBarEnabled", False),
-                        ("IsZoomControlEnabled", False),
-                        ("IsPinchZoomEnabled", False),
-                        ("IsSwipeNavigationEnabled", False),
-                        ("AreDevToolsEnabled", devtools_enabled),
-                        ("AreBrowserAcceleratorKeysEnabled", devtools_enabled),
-                        ("AreDefaultContextMenusEnabled", bool(allow_text_menu or devtools_enabled)),
-                    ):
-                        try:
-                            setattr(settings, attr, val)
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
+                init_t = wv.EnsureCoreWebView2Async(env)
 
-                if allow_text_menu and not devtools_enabled:
-                    try:
-                        def _on_ctx_requested(_sender: Any, args: Any) -> None:
-                            try:
-                                target = args.ContextMenuTarget
-                                is_editable = bool(getattr(target, "IsEditable", False))
-                                has_selection = bool(getattr(target, "HasSelection", False))
-                                if not is_editable and not has_selection:
-                                    args.Handled = True
-                                    return
-                                items = args.MenuItems
-                                for idx in range(int(items.Count) - 1, -1, -1):
-                                    item = items[idx]
-                                    name = str(getattr(item, "Name", "") or "").strip().lower()
-                                    if name not in APP_UI_ALLOWED_CTX_ITEMS:
-                                        items.RemoveAt(idx)
-                                if int(items.Count) == 0:
-                                    args.Handled = True
-                            except Exception:
-                                try:
-                                    args.Handled = True
-                                except Exception:
-                                    pass
+                def on_ready(_it: Any) -> None:
+                    if not wv.IsDisposed and wv.CoreWebView2 is not None:
+                        configure_app_ui_webview(wv, self._ui_event_refs, allow_text_menu=allow_text_menu)
+                        wv.CoreWebView2.Navigate(url)
+                        if mark_ready:
+                            self._ready_event.set()
 
-                        ui_event_refs.append(_on_ctx_requested)
-                        core.ContextMenuRequested += _on_ctx_requested
-                    except Exception:
-                        pass
+                self._poll_net_task(init_t, on_ready)
 
             def on_ui_env(t: Any) -> None:
                 env = t.Result
-                if not ui_wv.IsDisposed:
-                    init_ui = ui_wv.EnsureCoreWebView2Async(env)
-
-                    def on_ui_ready(_it: Any) -> None:
-                        if not ui_wv.IsDisposed and ui_wv.CoreWebView2 is not None:
-                            _apply_native_app_ui_settings(ui_wv, allow_text_menu=True)
-                            ui_wv.CoreWebView2.Navigate(self._ui_url)
-                            self._ready_event.set()
-
-                    self._poll_net_task(init_ui, on_ui_ready)
-
-                if not topbar_wv.IsDisposed:
-                    init_tb = topbar_wv.EnsureCoreWebView2Async(env)
-
-                    def on_tb_ready(_it: Any) -> None:
-                        if not topbar_wv.IsDisposed and topbar_wv.CoreWebView2 is not None:
-                            _apply_native_app_ui_settings(topbar_wv, allow_text_menu=False)
-                            topbar_url = f"{self._ui_url.rstrip('/')}/topbar.html"
-                            topbar_wv.CoreWebView2.Navigate(topbar_url)
-
-                    self._poll_net_task(init_tb, on_tb_ready)
-
-                if not drawer_wv.IsDisposed:
-                    init_dr = drawer_wv.EnsureCoreWebView2Async(env)
-
-                    def on_dr_ready(_it: Any) -> None:
-                        if not drawer_wv.IsDisposed and drawer_wv.CoreWebView2 is not None:
-                            _apply_native_app_ui_settings(drawer_wv, allow_text_menu=True)
-                            drawer_url = f"{self._ui_url.rstrip('/')}/drawer.html"
-                            drawer_wv.CoreWebView2.Navigate(drawer_url)
-
-                    self._poll_net_task(init_dr, on_dr_ready)
-
-                if not popover_wv.IsDisposed:
-                    init_pop = popover_wv.EnsureCoreWebView2Async(env)
-
-                    def on_pop_ready(_it: Any) -> None:
-                        if not popover_wv.IsDisposed and popover_wv.CoreWebView2 is not None:
-                            _apply_native_app_ui_settings(popover_wv, allow_text_menu=False)
-                            popover_url = f"{self._ui_url.rstrip('/')}/popover.html"
-                            popover_wv.CoreWebView2.Navigate(popover_url)
-
-                    self._poll_net_task(init_pop, on_pop_ready)
-
-                if not tray_menu_wv.IsDisposed:
-                    init_tm = tray_menu_wv.EnsureCoreWebView2Async(env)
-
-                    def on_tm_ready(_it: Any) -> None:
-                        if not tray_menu_wv.IsDisposed and tray_menu_wv.CoreWebView2 is not None:
-                            _apply_native_app_ui_settings(tray_menu_wv, allow_text_menu=False)
-                            tray_menu_url = f"{self._ui_url.rstrip('/')}/tray_menu.html"
-                            tray_menu_wv.CoreWebView2.Navigate(tray_menu_url)
-
-                    self._poll_net_task(init_tm, on_tm_ready)
+                base = self._ui_url.rstrip("/")
+                _init_aux_wv(ui_wv, env, self._ui_url, allow_text_menu=True, mark_ready=True)
+                _init_aux_wv(topbar_wv, env, f"{base}/topbar.html", allow_text_menu=False)
+                _init_aux_wv(drawer_wv, env, f"{base}/drawer.html", allow_text_menu=True)
+                _init_aux_wv(popover_wv, env, f"{base}/popover.html", allow_text_menu=False)
+                self._tray.init_webview(env, self._ui_url, self._ui_event_refs)
 
             self._poll_net_task(ui_env_task, on_ui_env)
 
         def on_closed(_s: Any, _e: Any) -> None:
             self._closed = True
             self._hide_popover_on_ui()
-            self._hide_tray_menu_on_ui()
-            if self._tray_icon is not None:
+            self._tray.dispose()
+            if self._popover_form is not None and not self._popover_form.IsDisposed:
                 try:
-                    self._tray_icon.Visible = False
-                    self._tray_icon.Dispose()
+                    self._popover_form.Dispose()
                 except Exception:
                     pass
-                self._tray_icon = None
-            for aux_f in (self._popover_form, self._tray_menu_form):
-                if aux_f is not None and not aux_f.IsDisposed:
-                    try:
-                        aux_f.Dispose()
-                    except Exception:
-                        pass
             for t in list(self._active_timers):
                 try:
                     t.Stop()
@@ -1994,7 +1187,7 @@ class HybridDesktopShell:
             self._active_timers.clear()
             for pid in list(self._embedded_controls.keys()):
                 self._dispose_embedded_on_ui(pid)
-            for wv in (self._ui_wv, self._topbar_wv, self._drawer_wv, self._popover_wv, self._tray_menu_wv):
+            for wv in (self._ui_wv, self._topbar_wv, self._drawer_wv, self._popover_wv):
                 if wv is not None:
                     try:
                         if not wv.IsDisposed:
@@ -2014,8 +1207,8 @@ class HybridDesktopShell:
     def run(self, ui_url: str) -> int:
         """Start the WinForms STA thread and block until the main window closes."""
         self._ui_url = ui_url
-        _enable_high_dpi()
-        self._net = _load_clr_webview2()
+        enable_high_dpi()
+        self._net = load_clr_webview2()
         net = self._net
 
         exit_box: dict[str, Any] = {"error": None}

@@ -1,0 +1,117 @@
+name: PrismDock CI & Windows Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-audit:
+    name: Unit Tests, JS Check & Privacy Audit
+    # Set repository variable PRISMDOCK_RUNNER=self-hosted to run on your own Windows runner (e.g. InstaBox)
+    runs-on: ${{ vars.PRISMDOCK_RUNNER || 'windows-latest' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run PrismDock core & API unit tests
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
+
+      - name: Verify frontend JavaScript syntax
+        shell: pwsh
+        run: |
+          if (Get-Command node -ErrorAction SilentlyContinue) {
+            Get-ChildItem -Path ui -Filter *.js | ForEach-Object {
+              Write-Host "Checking $($_.Name)..."
+              node --check $_.FullName
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } else {
+            Write-Host "Node.js not installed on runner; skipping JS syntax check."
+          }
+
+      - name: Open-source privacy & secret hygiene audit
+        shell: pwsh
+        run: |
+          $forbiddenFiles = git ls-files | Where-Object {
+            $_ -match '(\.key$|\.pem$|\.pdbackup$|\.db$|^data/|^\.env($|\.(?!example)))'
+          }
+          if ($forbiddenFiles) {
+            Write-Error "Forbidden secret or runtime files tracked in git: $($forbiddenFiles -join ', ')"
+            exit 1
+          }
+          $secretHits = git grep -nE '(BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY|"seed_b64"|R2_SECRET_ACCESS_KEY\s*=\s*\S+|C:\\Users\\)' -- ':!.github/workflows/' ':!*.example' ':!tests/'
+          if ($LASTEXITCODE -eq 0 -and $secretHits) {
+            Write-Error "Potential private secret or personal path leaked:`n$secretHits"
+            exit 1
+          }
+          Write-Host "Privacy & secret hygiene audit passed."
+
+  build-and-release:
+    name: Build Portable ZIP & Setup EXE
+    needs: test-and-audit
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ vars.PRISMDOCK_RUNNER || 'windows-latest' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and -not (Test-Path "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build frozen executable, run --selftest & package release assets
+        shell: pwsh
+        run: python scripts/build_exe.py --release
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: prismdock-win64-release
+          path: |
+            release/PrismDock-*-win64-portable.zip
+            release/PrismDock-*-win64-setup.exe
+            release/SHA256SUMS.txt
+
+      - name: Publish GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/PrismDock-*-win64-portable.zip
+            release/PrismDock-*-win64-setup.exe
+            release/SHA256SUMS.txt

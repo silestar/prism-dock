@@ -28,6 +28,7 @@ import httpx
 from core import __version__
 from core.database import PrismDatabase
 from core.paths import PrismPaths
+from core.plugin_signing import verify_official_plugin_signature
 from core.plugin_system import PluginRegistry
 from core.relay_service import RelayService
 
@@ -38,11 +39,18 @@ REGISTRIES_SETTING_KEY = "plugin_registries"
 DEFAULT_OFFICIAL_REGISTRIES: list[dict[str, Any]] = [
     {
         "id": "official-store",
-        "name": "PrismDock 官方插件商店",
-        "url": "https://raw.githubusercontent.com/silestar/prism-dock-store/main/registry.json",
+        "name": "PrismDock 官方插件商店 (Cloudflare CDN)",
+        "url": "https://plugins.prismdock.163290.xyz/registry.json",
         "enabled": True,
         "auth_header": "",
-    }
+    },
+    {
+        "id": "official-store-github",
+        "name": "PrismDock 官方插件商店备用源 (GitHub)",
+        "url": "https://raw.githubusercontent.com/silestar/prism-dock-store/main/registry.json",
+        "enabled": False,
+        "auth_header": "",
+    },
 ]
 
 
@@ -109,7 +117,12 @@ class PluginInstaller:
             return clean
         raise ValueError("仅支持从 https://（或本地调试 127.0.0.1）地址安装插件包。")
 
-    def _locate_manifest_prefix(self, zf: zipfile.ZipFile) -> tuple[str, dict[str, Any]]:
+    def _locate_manifest_prefix(
+        self,
+        zf: zipfile.ZipFile,
+        *,
+        enforce_min_version: bool = True,
+    ) -> tuple[str, dict[str, Any]]:
         """Locate manifest.json at zip root or inside a single top-level directory."""
         names = [info.filename for info in zf.infolist() if not info.is_dir()]
         if not names:
@@ -158,17 +171,75 @@ class PluginInstaller:
             raise ValueError(f"插件压缩包缺少入口文件：{entry}")
 
         min_ver = str(manifest.get("min_prismdock_version") or "").strip()
-        if min_ver and _parse_semver(__version__) < _parse_semver(min_ver):
+        if enforce_min_version and min_ver and _parse_semver(__version__) < _parse_semver(min_ver):
             raise ValueError(
                 f"该插件要求 PrismDock >= v{min_ver}，当前版本为 v{__version__}，请先升级主程序。"
             )
         return prefix, manifest
+
+    def inspect_zip_bytes(
+        self,
+        raw_bytes: bytes,
+        *,
+        expected_sha256: str = "",
+        expected_signature: str = "",
+    ) -> dict[str, Any]:
+        """Inspect a plugin .zip archive without extracting or executing any code."""
+        if not raw_bytes:
+            raise ValueError("插件包内容为空。")
+        if len(raw_bytes) > MAX_PLUGIN_ZIP_BYTES:
+            raise ValueError(f"插件包体积超出限制（最大 {MAX_PLUGIN_ZIP_BYTES // (1024 * 1024)} MB）。")
+
+        actual_sha = _sha256_bytes(raw_bytes)
+        if expected_sha256 and actual_sha.lower() != expected_sha256.strip().lower():
+            raise ValueError("插件包 SHA-256 校验失败，文件可能已损坏或被篡改。")
+
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
+        except zipfile.BadZipFile as exc:
+            raise ValueError("无法解压：请选择有效的 .zip 插件包。") from exc
+
+        with zf:
+            _, manifest = self._locate_manifest_prefix(zf, enforce_min_version=False)
+
+        pid = str(manifest["id"]).strip()
+        ver = str(manifest.get("version") or "0.1.0").strip()
+        min_ver = str(manifest.get("min_prismdock_version") or "").strip()
+        compatible = not min_ver or _parse_semver(__version__) >= _parse_semver(min_ver)
+        sig_ok = bool(
+            expected_signature
+            and verify_official_plugin_signature(pid, ver, actual_sha, expected_signature)
+        )
+        existing = self.plugins.get_record(pid)
+        kind = str(manifest.get("kind") or "extension")
+        category = str(manifest.get("category") or "").strip().lower() or (
+            "platform" if kind == "app" else "tools"
+        )
+        return {
+            "id": pid,
+            "name": str(manifest.get("name") or pid),
+            "version": ver,
+            "description": str(manifest.get("description") or ""),
+            "kind": kind,
+            "category": category,
+            "target_app": str(manifest.get("target_app") or "global").lower(),
+            "permissions": [str(x) for x in (manifest.get("permissions") or []) if str(x).strip()],
+            "capabilities": [str(x) for x in (manifest.get("capabilities") or []) if str(x).strip()],
+            "min_prismdock_version": min_ver,
+            "compatible": compatible,
+            "sha256": actual_sha,
+            "size_bytes": len(raw_bytes),
+            "signature_verified": sig_ok,
+            "already_installed": existing is not None,
+            "installed_version": existing.manifest.version if existing else "",
+        }
 
     def install_from_zip_bytes(
         self,
         raw_bytes: bytes,
         *,
         expected_sha256: str = "",
+        expected_signature: str = "",
         source_label: str = "local_zip",
     ) -> dict[str, Any]:
         if not raw_bytes:
@@ -186,9 +257,16 @@ class PluginInstaller:
         except zipfile.BadZipFile as exc:
             raise ValueError("无法解压：请选择有效的 .zip 插件包。") from exc
 
+        signature_verified = False
+        sig_clean = str(expected_signature or "").strip()
         with zf:
             prefix, manifest = self._locate_manifest_prefix(zf)
             plugin_id = str(manifest["id"]).strip()
+            plugin_ver = str(manifest.get("version") or "0.1.0").strip()
+            if sig_clean:
+                if not verify_official_plugin_signature(plugin_id, plugin_ver, actual_sha, sig_clean):
+                    raise ValueError("官方 Ed25519 数字签名校验失败，插件包可能被篡改或来源不匹配！")
+                signature_verified = True
 
             # Check if upgrading an existing user plugin (preserve user config/data)
             target_root = self.paths.data_plugins_dir
@@ -269,6 +347,8 @@ class PluginInstaller:
             "source": source_label,
             "sha256": actual_sha,
             "version": str(manifest.get("version", "0.1.0")),
+            "signature_verified": signature_verified,
+            "signature_ed25519": sig_clean if signature_verified else "",
             "installed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
         self.db.set_plugin_state(plugin_id, prev_enabled, prev_cfg)
@@ -282,16 +362,24 @@ class PluginInstaller:
             "upgraded": upgraded,
             "source": source_label,
             "sha256": actual_sha,
+            "signature_verified": signature_verified,
             "plugin": loaded.to_dict(),
         }
 
-    def install_from_local_zip(self, zip_path: Path, *, expected_sha256: str = "") -> dict[str, Any]:
+    def install_from_local_zip(
+        self,
+        zip_path: Path,
+        *,
+        expected_sha256: str = "",
+        expected_signature: str = "",
+    ) -> dict[str, Any]:
         p = Path(zip_path).expanduser().resolve()
         if not p.exists() or not p.is_file():
             raise FileNotFoundError(f"找不到插件包文件：{p}")
         return self.install_from_zip_bytes(
             p.read_bytes(),
             expected_sha256=expected_sha256,
+            expected_signature=expected_signature,
             source_label=str(p.name),
         )
 
@@ -300,6 +388,7 @@ class PluginInstaller:
         url: str,
         *,
         expected_sha256: str = "",
+        expected_signature: str = "",
         auth_header: str = "",
         proxy_id: str | None = None,
         timeout: float = 30.0,
@@ -337,6 +426,7 @@ class PluginInstaller:
                 res = self.install_from_zip_bytes(
                     data,
                     expected_sha256=expected_sha256,
+                    expected_signature=expected_signature,
                     source_label=f"url:{clean_url}",
                 )
                 res["channel"] = label
@@ -515,6 +605,14 @@ class PluginInstaller:
                 inst_ver = str(inst["version"]) if inst else ""
                 has_update = bool(inst and compatible and _parse_semver(remote_ver) > _parse_semver(inst_ver))
 
+                kind = str(entry.get("kind") or "extension")
+                category = str(entry.get("category") or "").strip().lower() or (
+                    "platform" if kind == "app" else "tools"
+                )
+                sha_hex = str(entry.get("sha256") or "").strip()
+                sig_b64 = str(entry.get("signature_ed25519") or "").strip()
+                sig_ok = verify_official_plugin_signature(pid, remote_ver, sha_hex, sig_b64)
+
                 item = {
                     "id": pid,
                     "name": str(entry.get("name") or pid),
@@ -522,15 +620,20 @@ class PluginInstaller:
                     "min_prismdock_version": min_ver,
                     "compatible": compatible,
                     "target_app": str(entry.get("target_app") or "global").lower(),
-                    "kind": str(entry.get("kind") or "extension"),
+                    "kind": kind,
+                    "category": category,
                     "badge": str(entry.get("badge") or ""),
                     "color": str(entry.get("color") or "#5b8cff"),
                     "summary": str(entry.get("summary") or entry.get("description") or ""),
+                    "changelog": str(entry.get("changelog") or "").strip(),
+                    "pricing": str(entry.get("pricing") or "free").strip().lower(),
                     "permissions": list(entry.get("permissions") or []),
                     "download_url": dl_url,
-                    "sha256": str(entry.get("sha256") or "").strip(),
+                    "sha256": sha_hex,
+                    "signature_ed25519": sig_b64,
+                    "signature_verified": sig_ok,
                     "size_bytes": int(entry.get("size_bytes") or 0),
-                    "verified": bool(entry.get("verified", False)),
+                    "verified": sig_ok,
                     "registry_id": reg["id"],
                     "registry_name": reg["name"],
                     "channel": channel,
@@ -557,6 +660,13 @@ class PluginInstaller:
                     min_ver = str(payload.get("min_prismdock_version") or "").strip()
                     compatible = not min_ver or _parse_semver(__version__) >= _parse_semver(min_ver)
                     has_update = compatible and _parse_semver(remote_ver) > _parse_semver(inst["version"])
+                    sha_hex = str(payload.get("sha256") or "").strip()
+                    sig_b64 = str(payload.get("signature_ed25519") or "").strip()
+                    sig_ok = verify_official_plugin_signature(pid, remote_ver, sha_hex, sig_b64)
+                    kind = inst.get("kind", "extension")
+                    category = str(payload.get("category") or inst.get("category") or "").strip().lower() or (
+                        "platform" if kind == "app" else "tools"
+                    )
                     catalog_by_id[pid] = {
                         "id": pid,
                         "name": str(payload.get("name") or inst["name"]),
@@ -564,15 +674,20 @@ class PluginInstaller:
                         "min_prismdock_version": min_ver,
                         "compatible": compatible,
                         "target_app": inst.get("target_app", "global"),
-                        "kind": inst.get("kind", "extension"),
+                        "kind": kind,
+                        "category": category,
                         "badge": inst.get("badge", ""),
                         "color": inst.get("color", "#5b8cff"),
                         "summary": str(payload.get("summary") or inst.get("description") or ""),
+                        "changelog": str(payload.get("changelog") or "").strip(),
+                        "pricing": str(payload.get("pricing") or "free").strip().lower(),
                         "permissions": list(payload.get("permissions") or inst.get("permissions") or []),
                         "download_url": dl_url,
-                        "sha256": str(payload.get("sha256") or "").strip(),
+                        "sha256": sha_hex,
+                        "signature_ed25519": sig_b64,
+                        "signature_verified": sig_ok,
                         "size_bytes": int(payload.get("size_bytes") or 0),
-                        "verified": bool(payload.get("verified", False)),
+                        "verified": sig_ok,
                         "registry_id": "plugin_update_url",
                         "registry_name": "插件自有更新源",
                         "channel": channel,

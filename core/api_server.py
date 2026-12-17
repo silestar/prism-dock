@@ -126,7 +126,8 @@ class LocalApiServer:
                     return {}
                 max_body = (
                     32 * 1024 * 1024
-                    if self.path.split("?", 1)[0] in ("/api/backup/inspect", "/api/backup/restore", "/api/plugins/install")
+                    if self.path.split("?", 1)[0]
+                    in ("/api/backup/inspect", "/api/backup/restore", "/api/plugins/install", "/api/plugins/inspect")
                     else 2 * 1024 * 1024
                 )
                 raw = self.rfile.read(min(length, max_body))
@@ -506,8 +507,29 @@ class LocalApiServer:
                     self._send_json(HTTPStatus.OK, res)
                     return
 
+                if path == "/api/plugins/inspect":
+                    expected_sha = str(body.get("sha256") or "").strip()
+                    expected_sig = str(body.get("signature_ed25519") or "").strip()
+                    zip_b64 = str(body.get("zip_base64") or "").strip()
+                    if not zip_b64:
+                        raise ValueError("请选择 .zip 插件包进行安全预检。")
+                    if "," in zip_b64 and zip_b64.startswith("data:"):
+                        zip_b64 = zip_b64.split(",", 1)[1]
+                    try:
+                        raw_bytes = base64.b64decode(zip_b64, validate=True)
+                    except Exception as exc:
+                        raise ValueError(f"无效的插件包 Base64 数据：{exc}") from exc
+                    res = rt.plugin_installer.inspect_zip_bytes(
+                        raw_bytes,
+                        expected_sha256=expected_sha,
+                        expected_signature=expected_sig,
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
                 if path == "/api/plugins/install":
                     expected_sha = str(body.get("sha256") or "").strip()
+                    expected_sig = str(body.get("signature_ed25519") or "").strip()
                     zip_b64 = str(body.get("zip_base64") or "").strip()
                     local_path = str(body.get("local_path") or "").strip()
                     url = str(body.get("url") or "").strip()
@@ -522,12 +544,14 @@ class LocalApiServer:
                         res = rt.plugin_installer.install_from_zip_bytes(
                             raw_bytes,
                             expected_sha256=expected_sha,
+                            expected_signature=expected_sig,
                             source_label=str(body.get("filename") or "upload.zip"),
                         )
                     elif local_path:
                         res = rt.plugin_installer.install_from_local_zip(
                             Path(local_path),
                             expected_sha256=expected_sha,
+                            expected_signature=expected_sig,
                         )
                     elif url:
                         auth_hdr = str(body.get("auth_header") or "").strip()
@@ -540,6 +564,7 @@ class LocalApiServer:
                         res = rt.plugin_installer.install_from_url(
                             url,
                             expected_sha256=expected_sha,
+                            expected_signature=expected_sig,
                             auth_header=auth_hdr,
                             proxy_id=str(proxy_id).strip() if proxy_id else None,
                         )

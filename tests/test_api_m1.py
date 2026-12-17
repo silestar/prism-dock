@@ -1138,6 +1138,143 @@ class TestLocalApiServerM1(unittest.TestCase):
         )
         self.assertEqual(bad_ext.status_code, 400)
 
+    def test_v130_plugin_inspect_and_ed25519_signed_marketplace(self) -> None:
+        import base64
+        import hashlib
+        import json as _json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from unittest import mock
+
+        from core.plugin_signing import (
+            generate_ed25519_keypair,
+            sign_plugin_package,
+            verify_official_plugin_signature,
+        )
+
+        seed, pub = generate_ed25519_keypair()
+        seed_b64 = base64.b64encode(seed).decode("ascii")
+        pub_b64 = base64.b64encode(pub).decode("ascii")
+
+        zip_bytes = self._install_mock_alpha_plugin("1.4.0")
+        zip_sha = hashlib.sha256(zip_bytes).hexdigest()
+        valid_sig = sign_plugin_package(seed_b64, "app-alpha", "1.4.0", zip_sha)
+
+        # 1. Static inspect endpoint reads manifest & permissions WITHOUT installing
+        insp = self.client.post(
+            "/api/plugins/inspect",
+            headers=self.headers,
+            json={"zip_base64": base64.b64encode(zip_bytes).decode("ascii")},
+        )
+        self.assertEqual(insp.status_code, 200)
+        insp_data = insp.json()
+        self.assertEqual(insp_data["id"], "app-alpha")
+        self.assertEqual(insp_data["version"], "1.4.0")
+        self.assertEqual(insp_data["sha256"], zip_sha)
+        self.assertFalse(insp_data["signature_verified"])
+        self.assertIsNone(self.runtime.plugins.get_record("app-alpha"))
+
+        # 2. Tampered Ed25519 signature MUST be rejected on install
+        bad_inst = self.client.post(
+            "/api/plugins/install",
+            headers=self.headers,
+            json={
+                "zip_base64": base64.b64encode(zip_bytes).decode("ascii"),
+                "signature_ed25519": base64.b64encode(b"\x00" * 64).decode("ascii"),
+            },
+        )
+        self.assertEqual(bad_inst.status_code, 400)
+        self.assertIn("Ed25519", bad_inst.json()["error"])
+
+        # 3. Signed vs unsigned marketplace catalog verification (never trust raw verified=True alone)
+        class MockStore(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                base = f"http://127.0.0.1:{self.server.server_address[1]}"
+                if self.path == "/registry.json":
+                    body = _json.dumps(
+                        {
+                            "schema_version": 1,
+                            "plugins": [
+                                {
+                                    "id": "app-alpha",
+                                    "name": "Alpha Official",
+                                    "version": "1.4.0",
+                                    "kind": "app",
+                                    "category": "platform",
+                                    "changelog": "新增官方 Ed25519 签名验证",
+                                    "download_url": f"{base}/alpha.zip",
+                                    "sha256": zip_sha,
+                                    "signature_ed25519": valid_sig,
+                                    "verified": True,
+                                },
+                                {
+                                    "id": "spoof-unsigned",
+                                    "name": "Spoofed Claim",
+                                    "version": "1.0.0",
+                                    "kind": "extension",
+                                    "download_url": f"{base}/alpha.zip",
+                                    "sha256": zip_sha,
+                                    "verified": True,
+                                },
+                            ],
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/alpha.zip":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(zip_bytes)))
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), MockStore)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            port = srv.server_address[1]
+            self.runtime.db.set_setting("update_proxy_id", "direct")
+            self.runtime.plugin_installer.save_registries(
+                [{"id": "test-store", "name": "Test Signed Store", "url": f"http://127.0.0.1:{port}/registry.json", "enabled": True}]
+            )
+            fake_verify = lambda pid, ver, sha, sig: verify_official_plugin_signature(
+                pid, ver, sha, sig, public_key_b64=pub_b64
+            )
+            with mock.patch("core.plugin_installer.verify_official_plugin_signature", side_effect=fake_verify):
+                cat = self.client.post("/api/plugins/check-updates", headers=self.headers, json={}).json()
+                by_id = {c["id"]: c for c in cat["catalog"]}
+                self.assertTrue(by_id["app-alpha"]["signature_verified"])
+                self.assertTrue(by_id["app-alpha"]["verified"])
+                self.assertEqual(by_id["app-alpha"]["category"], "platform")
+                self.assertEqual(by_id["app-alpha"]["changelog"], "新增官方 Ed25519 签名验证")
+                # Raw verified=True WITHOUT valid Ed25519 signature MUST evaluate to False!
+                self.assertFalse(by_id["spoof-unsigned"]["signature_verified"])
+                self.assertFalse(by_id["spoof-unsigned"]["verified"])
+
+                ok_inst = self.client.post(
+                    "/api/plugins/install",
+                    headers=self.headers,
+                    json={
+                        "url": by_id["app-alpha"]["download_url"],
+                        "sha256": zip_sha,
+                        "signature_ed25519": valid_sig,
+                    },
+                )
+                self.assertEqual(ok_inst.status_code, 200)
+                self.assertTrue(ok_inst.json()["signature_verified"])
+                self.assertTrue(ok_inst.json()["plugin"]["signature_verified"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

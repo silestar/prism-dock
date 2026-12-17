@@ -1161,6 +1161,77 @@ class TestPrismDockCoreM1(unittest.TestCase):
         rt_b.pin_lock.lock()
         self.assertFalse(rt_b.pin_lock.unlock("2468")["locked"])
 
+    def test_v130_ed25519_rfc8032_vectors_and_plugin_signing(self) -> None:
+        import base64
+        from core.plugin_signing import (
+            OFFICIAL_PLUGIN_PUBLIC_KEY_B64,
+            ed25519_public_key_from_seed,
+            ed25519_sign,
+            ed25519_verify,
+            generate_ed25519_keypair,
+            sign_plugin_package,
+            verify_official_plugin_signature,
+        )
+
+        # Official public key is embedded and 32 bytes
+        self.assertEqual(len(base64.b64decode(OFFICIAL_PLUGIN_PUBLIC_KEY_B64)), 32)
+
+        # RFC 8032 Section 7.1 Test Vector 1 (empty message)
+        tv1_seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        tv1_pub = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        tv1_sig = bytes.fromhex(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        )
+        self.assertEqual(ed25519_public_key_from_seed(tv1_seed), tv1_pub)
+        self.assertEqual(ed25519_sign(tv1_seed, b""), tv1_sig)
+        self.assertTrue(ed25519_verify(tv1_pub, b"", tv1_sig))
+        self.assertFalse(ed25519_verify(tv1_pub, b"tampered", tv1_sig))
+
+        # RFC 8032 Section 7.1 Test Vector 2 (1-byte message 0x72)
+        tv2_seed = bytes.fromhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+        tv2_pub = bytes.fromhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+        tv2_sig = bytes.fromhex(
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+        )
+        self.assertEqual(ed25519_public_key_from_seed(tv2_seed), tv2_pub)
+        self.assertEqual(ed25519_sign(tv2_seed, b"\x72"), tv2_sig)
+        self.assertTrue(ed25519_verify(tv2_pub, b"\x72", tv2_sig))
+
+        # Plugin package signing & tamper / ID-swap / version-swap rejection
+        seed, pub = generate_ed25519_keypair()
+        seed_b64 = base64.b64encode(seed).decode("ascii")
+        pub_b64 = base64.b64encode(pub).decode("ascii")
+        sha = "a" * 64
+        sig_b64 = sign_plugin_package(seed_b64, "demo-signed", "1.2.3", sha)
+        self.assertTrue(
+            verify_official_plugin_signature("demo-signed", "1.2.3", sha, sig_b64, public_key_b64=pub_b64)
+        )
+        self.assertFalse(
+            verify_official_plugin_signature("other-id", "1.2.3", sha, sig_b64, public_key_b64=pub_b64)
+        )
+        self.assertFalse(
+            verify_official_plugin_signature("demo-signed", "1.2.4", sha, sig_b64, public_key_b64=pub_b64)
+        )
+        self.assertFalse(
+            verify_official_plugin_signature("demo-signed", "1.2.3", "b" * 64, sig_b64, public_key_b64=pub_b64)
+        )
+        self.assertFalse(
+            verify_official_plugin_signature("demo-signed", "1.2.3", sha, "not-valid-base64!", public_key_b64=pub_b64)
+        )
+
+    def test_v130_modular_desktop_shell_imports(self) -> None:
+        from desktop import embedded_cookies, hybrid_shell, tray_controller, win32_helpers
+
+        self.assertTrue(callable(win32_helpers.load_clr_webview2))
+        self.assertTrue(callable(win32_helpers.configure_app_ui_webview))
+        self.assertTrue(callable(embedded_cookies.export_container_cookies))
+        self.assertTrue(callable(embedded_cookies.attach_passive_quota_listener))
+        self.assertTrue(hasattr(tray_controller, "TrayController"))
+        self.assertIs(hybrid_shell._load_clr_webview2, win32_helpers.load_clr_webview2)
+        self.assertTrue(hasattr(hybrid_shell.HybridDesktopShell, "_create_app_icon"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

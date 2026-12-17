@@ -39,6 +39,7 @@ class PluginManifest:
     version: str
     target_app: str  # "global" | custom app id
     kind: str = "extension"  # "app" (registers an app type) | "extension"
+    category: str = ""  # "platform" | "monitoring" | "network" | "tools"
     description: str = ""
     entry: str = "plugin.py"
     badge: str = ""
@@ -78,6 +79,7 @@ class PluginManifest:
             "version": self.version,
             "target_app": self.target_app,
             "kind": self.kind,
+            "category": self.category or ("platform" if self.kind == "app" else "tools"),
             "description": self.description,
             "entry": self.entry,
             "badge": self.badge or self.target_app.upper(),
@@ -281,12 +283,15 @@ class LoadedPluginRecord:
     config: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        inst_meta = self.config.get("_install") if isinstance(self.config, dict) else None
+        sig_ok = bool(inst_meta.get("signature_verified", False)) if isinstance(inst_meta, dict) else False
         return {
             **self.manifest.to_dict(),
             "enabled": self.enabled,
             "loaded": self.instance is not None,
             "load_error": self.load_error,
             "config": self.config,
+            "signature_verified": sig_ok,
         }
 
 
@@ -394,6 +399,7 @@ class PluginRegistry:
                         version=str(raw.get("version", "0.1.0")),
                         target_app=str(raw.get("target_app", "global")).lower(),
                         kind=str(raw.get("kind", "extension")),
+                        category=str(raw.get("category", "")).strip().lower(),
                         description=str(raw.get("description", "")),
                         entry=str(raw.get("entry", "plugin.py")),
                         badge=str(raw.get("badge", "")),
