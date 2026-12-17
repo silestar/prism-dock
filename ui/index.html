@@ -95,7 +95,10 @@
     <aside class="plugin-drawer" id="pluginDrawer">
       <div class="drawer-header">
         <span>🧩 插件扩展抽屉</span>
-        <button class="icon-btn" onclick="togglePluginDrawer()" title="收起/展开插件抽屉 (Alt+P)">✕</button>
+        <div class="drawer-header-actions">
+          <button class="icon-btn" id="btnRefreshDrawer" onclick="refreshDrawerNow()" title="刷新抽屉插件数据（不刷新主页面）">↻</button>
+          <button class="icon-btn" onclick="togglePluginDrawer()" title="收起/展开插件抽屉 (Alt+P)">✕</button>
+        </div>
       </div>
       <div class="drawer-body" id="pluginDrawerBody"></div>
       <div class="log-box">
@@ -108,47 +111,47 @@
     </aside>
   </div>
 
-  <!-- Modal: Create / Edit Profile -->
-  <div class="modal-backdrop" id="profileModal" onclick="closeBackdrop(event, 'profileModal')">
+  <!-- Modal: Create / Edit Profile (Functional — manual/Esc dismiss only) -->
+  <div class="modal-backdrop" id="profileModal" data-dismiss="manual" onclick="closeBackdrop(event, 'profileModal')">
     <div class="modal">
       <div class="modal-header">
         <span id="profileModalTitle">➕ 新建身份档案</span>
-        <button class="icon-btn" onclick="closeModal('profileModal')">✕</button>
+        <button class="icon-btn" onclick="closeModal('profileModal')" title="关闭 (Esc)">✕</button>
       </div>
       <div class="modal-body" id="profileModalBody"></div>
     </div>
   </div>
 
-  <!-- Modal: Plugin Center -->
-  <div class="modal-backdrop" id="pluginModal" onclick="closeBackdrop(event, 'pluginModal')">
+  <!-- Modal: Plugin Center (Functional — manual/Esc dismiss only) -->
+  <div class="modal-backdrop" id="pluginModal" data-dismiss="manual" onclick="closeBackdrop(event, 'pluginModal')">
     <div class="modal modal-wide">
       <div class="modal-header">
         <span>🧩 插件扩展中心（App-Scoped 契约）</span>
-        <button class="icon-btn" onclick="closeModal('pluginModal')">✕</button>
+        <button class="icon-btn" onclick="closeModal('pluginModal')" title="关闭 (Esc)">✕</button>
       </div>
       <div class="modal-body" id="pluginModalBody"></div>
     </div>
   </div>
 
-  <!-- Modal: Settings -->
-  <div class="modal-backdrop" id="settingsModal" onclick="closeBackdrop(event, 'settingsModal')">
+  <!-- Modal: Settings (Functional — manual/Esc dismiss only) -->
+  <div class="modal-backdrop" id="settingsModal" data-dismiss="manual" onclick="closeBackdrop(event, 'settingsModal')">
     <div class="modal modal-wide">
       <div class="modal-header">
         <span>⚙️ 系统设置与维护</span>
-        <button class="icon-btn" onclick="closeModal('settingsModal')">✕</button>
+        <button class="icon-btn" onclick="closeModal('settingsModal')" title="关闭 (Esc)">✕</button>
       </div>
       <div class="modal-body" id="settingsModalBody"></div>
     </div>
   </div>
 
-  <!-- Modal: Plugin Custom Workbench (Generic SDK v2) -->
-  <div class="modal-backdrop" id="pluginWorkbenchModal" onclick="closeBackdrop(event, 'pluginWorkbenchModal')">
+  <!-- Modal: Plugin Custom Workbench (Functional — manual/Esc dismiss only) -->
+  <div class="modal-backdrop" id="pluginWorkbenchModal" data-dismiss="manual" onclick="closeBackdrop(event, 'pluginWorkbenchModal')">
     <div class="modal modal-plugin-xl">
       <div class="modal-header">
         <span id="pluginWorkbenchTitle">🧩 插件工作台</span>
         <div style="display:flex;align-items:center;gap:6px;">
           <button class="btn btn-xs" onclick="reloadPluginWorkbench()" title="刷新插件界面">↻ 刷新</button>
-          <button class="icon-btn" onclick="closeModal('pluginWorkbenchModal')">✕</button>
+          <button class="icon-btn" onclick="closeModal('pluginWorkbenchModal')" title="关闭 (Esc)">✕</button>
         </div>
       </div>
       <div class="modal-body plugin-workbench-body">

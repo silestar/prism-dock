@@ -2518,3 +2518,55 @@ body.drawer-page {
   flex-direction: column;
   gap: 6px;
 }
+
+/* Native Desktop App Feel: prevent accidental webpage text selection & drag ghosts on chrome */
+body {
+  user-select: none;
+  -webkit-user-select: none;
+}
+input,
+textarea,
+select,
+code,
+pre,
+.log-lines,
+.stat-val,
+.stat-sub,
+.ov-card-sub,
+.notice-bar,
+.selectable {
+  user-select: text;
+  -webkit-user-select: text;
+}
+button,
+a,
+img,
+.acc-card,
+.ov-card {
+  -webkit-user-drag: none;
+}
+
+/* Drawer header action group & spin feedback */
+.drawer-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+@keyframes prismSpinOnce {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.icon-btn.is-spinning {
+  animation: prismSpinOnce 0.38s ease-in-out;
+}
+
+/* Tactile protection nudge when clicking backdrop of functional/form modal */
+@keyframes prismModalNudge {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.012); }
+  70% { transform: scale(0.996); }
+  100% { transform: scale(1); }
+}
+.modal.modal-nudge {
+  animation: prismModalNudge 0.22s ease-out;
+}

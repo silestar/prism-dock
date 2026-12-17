@@ -757,9 +757,15 @@ class PluginRegistry:
                     patterns.append(pat)
         return patterns
 
-    def get_panels_for_profile(self, profile: dict[str, Any] | None) -> list[dict[str, Any]]:
+    def get_panels_for_profile(
+        self,
+        profile: dict[str, Any] | None,
+        *,
+        app_filter: str = "",
+    ) -> list[dict[str, Any]]:
         if not profile:
-            apps: list[str] = []
+            clean_filter = str(app_filter or "").strip().lower()
+            apps: list[str] = [clean_filter] if clean_filter and clean_filter != "global" else []
         else:
             app_id = (profile.get("app_id") or "").strip().lower()
             apps = [app_id] if app_id else list(profile.get("apps", []))

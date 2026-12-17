@@ -52,6 +52,23 @@ SKIP_CONTENT_TYPE_PREFIXES: tuple[str, ...] = (
     "application/octet-stream",
 )
 
+# Allowed native text-editing context menu items inside PrismDock's own UI inputs/selections.
+# Browser-only items (back/forward/reload/print/save/inspect/viewSource/webCapture) are stripped
+# so PrismDock's own UI feels like a native Windows desktop application, while user AI site
+# containers remain 100% untouched standard browsers.
+APP_UI_ALLOWED_CTX_ITEMS: frozenset[str] = frozenset(
+    {
+        "undo",
+        "redo",
+        "cut",
+        "copy",
+        "paste",
+        "pasteandmatchstyle",
+        "delete",
+        "selectall",
+    }
+)
+
 THEME_BG = {
     "dark": (12, 14, 19),
     "light": (242, 244, 248),
@@ -1811,6 +1828,61 @@ class HybridDesktopShell:
                 ui_opts,
             )
 
+            ui_event_refs: list[Any] = []
+            self._ui_event_refs = ui_event_refs
+
+            def _apply_native_app_ui_settings(wv: Any, *, allow_text_menu: bool = False) -> None:
+                core = getattr(wv, "CoreWebView2", None)
+                if core is None:
+                    return
+                devtools_enabled = os.environ.get("PRISMDOCK_DEVTOOLS", "").strip() == "1"
+                try:
+                    settings = core.Settings
+                    for attr, val in (
+                        ("IsStatusBarEnabled", False),
+                        ("IsZoomControlEnabled", False),
+                        ("IsPinchZoomEnabled", False),
+                        ("IsSwipeNavigationEnabled", False),
+                        ("AreDevToolsEnabled", devtools_enabled),
+                        ("AreBrowserAcceleratorKeysEnabled", devtools_enabled),
+                        ("AreDefaultContextMenusEnabled", bool(allow_text_menu or devtools_enabled)),
+                    ):
+                        try:
+                            setattr(settings, attr, val)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+
+                if allow_text_menu and not devtools_enabled:
+                    try:
+                        def _on_ctx_requested(_sender: Any, args: Any) -> None:
+                            try:
+                                target = args.ContextMenuTarget
+                                is_editable = bool(getattr(target, "IsEditable", False))
+                                has_selection = bool(getattr(target, "HasSelection", False))
+                                if not is_editable and not has_selection:
+                                    args.Handled = True
+                                    return
+                                items = args.MenuItems
+                                for idx in range(int(items.Count) - 1, -1, -1):
+                                    item = items[idx]
+                                    name = str(getattr(item, "Name", "") or "").strip().lower()
+                                    if name not in APP_UI_ALLOWED_CTX_ITEMS:
+                                        items.RemoveAt(idx)
+                                if int(items.Count) == 0:
+                                    args.Handled = True
+                            except Exception:
+                                try:
+                                    args.Handled = True
+                                except Exception:
+                                    pass
+
+                        ui_event_refs.append(_on_ctx_requested)
+                        core.ContextMenuRequested += _on_ctx_requested
+                    except Exception:
+                        pass
+
             def on_ui_env(t: Any) -> None:
                 env = t.Result
                 if not ui_wv.IsDisposed:
@@ -1818,6 +1890,7 @@ class HybridDesktopShell:
 
                     def on_ui_ready(_it: Any) -> None:
                         if not ui_wv.IsDisposed and ui_wv.CoreWebView2 is not None:
+                            _apply_native_app_ui_settings(ui_wv, allow_text_menu=True)
                             ui_wv.CoreWebView2.Navigate(self._ui_url)
                             self._ready_event.set()
 
@@ -1828,13 +1901,7 @@ class HybridDesktopShell:
 
                     def on_tb_ready(_it: Any) -> None:
                         if not topbar_wv.IsDisposed and topbar_wv.CoreWebView2 is not None:
-                            try:
-                                settings = topbar_wv.CoreWebView2.Settings
-                                settings.AreDefaultContextMenusEnabled = False
-                                settings.AreStatusBarEnabled = False
-                                settings.IsZoomControlEnabled = False
-                            except Exception:
-                                pass
+                            _apply_native_app_ui_settings(topbar_wv, allow_text_menu=False)
                             topbar_url = f"{self._ui_url.rstrip('/')}/topbar.html"
                             topbar_wv.CoreWebView2.Navigate(topbar_url)
 
@@ -1845,13 +1912,7 @@ class HybridDesktopShell:
 
                     def on_dr_ready(_it: Any) -> None:
                         if not drawer_wv.IsDisposed and drawer_wv.CoreWebView2 is not None:
-                            try:
-                                settings = drawer_wv.CoreWebView2.Settings
-                                settings.AreDefaultContextMenusEnabled = True
-                                settings.AreStatusBarEnabled = False
-                                settings.IsZoomControlEnabled = False
-                            except Exception:
-                                pass
+                            _apply_native_app_ui_settings(drawer_wv, allow_text_menu=True)
                             drawer_url = f"{self._ui_url.rstrip('/')}/drawer.html"
                             drawer_wv.CoreWebView2.Navigate(drawer_url)
 
@@ -1862,13 +1923,7 @@ class HybridDesktopShell:
 
                     def on_pop_ready(_it: Any) -> None:
                         if not popover_wv.IsDisposed and popover_wv.CoreWebView2 is not None:
-                            try:
-                                settings = popover_wv.CoreWebView2.Settings
-                                settings.AreDefaultContextMenusEnabled = False
-                                settings.AreStatusBarEnabled = False
-                                settings.IsZoomControlEnabled = False
-                            except Exception:
-                                pass
+                            _apply_native_app_ui_settings(popover_wv, allow_text_menu=False)
                             popover_url = f"{self._ui_url.rstrip('/')}/popover.html"
                             popover_wv.CoreWebView2.Navigate(popover_url)
 
@@ -1879,13 +1934,7 @@ class HybridDesktopShell:
 
                     def on_tm_ready(_it: Any) -> None:
                         if not tray_menu_wv.IsDisposed and tray_menu_wv.CoreWebView2 is not None:
-                            try:
-                                settings = tray_menu_wv.CoreWebView2.Settings
-                                settings.AreDefaultContextMenusEnabled = False
-                                settings.AreStatusBarEnabled = False
-                                settings.IsZoomControlEnabled = False
-                            except Exception:
-                                pass
+                            _apply_native_app_ui_settings(tray_menu_wv, allow_text_menu=False)
                             tray_menu_url = f"{self._ui_url.rstrip('/')}/tray_menu.html"
                             tray_menu_wv.CoreWebView2.Navigate(tray_menu_url)
 

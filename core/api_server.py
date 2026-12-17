@@ -330,11 +330,17 @@ class LocalApiServer:
                     )
                 elif path == "/api/plugins/panels":
                     pid = query.get("profile_id", [None])[0]
+                    app_filter = str(query.get("app_id", [""])[0] or "").strip().lower()
                     raw_profile = server_ref.runtime.profiles.get_profile(pid) if pid else None
                     profile = server_ref.enrich_profile(raw_profile) if raw_profile else None
                     self._send_json(
                         HTTPStatus.OK,
-                        {"panels": server_ref.runtime.plugins.get_panels_for_profile(profile)},
+                        {
+                            "panels": server_ref.runtime.plugins.get_panels_for_profile(
+                                profile,
+                                app_filter=app_filter,
+                            )
+                        },
                     )
                 elif path == "/api/skills":
                     scope = query.get("scope", [None])[0]

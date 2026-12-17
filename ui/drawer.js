@@ -207,8 +207,21 @@ window.addEventListener('message', async (ev) => {
   }
 });
 
+document.addEventListener('contextmenu', (e) => {
+  const tag = String(e.target?.tagName || '').toUpperCase();
+  const editable = tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(e.target?.isContentEditable);
+  const sel = window.getSelection ? String(window.getSelection()).trim() : '';
+  if (editable || sel.length > 0) return;
+  e.preventDefault();
+});
+
 document.addEventListener('keydown', (e) => {
-  if (e.altKey && (e.key === 'p' || e.key === 'P')) {
+  const k = (e.key || '').toLowerCase();
+  if (k === 'f5' || ((e.ctrlKey || e.metaKey) && ['r', 'p', 's', 'u'].includes(k))) {
+    e.preventDefault();
+    return;
+  }
+  if (e.altKey && k === 'p') {
     e.preventDefault();
     collapseDockedDrawer();
   }

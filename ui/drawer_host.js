@@ -9,11 +9,14 @@
  *           or directly in the drawer if no plugin requests a dedicated tab.
  *  - "tab": gets its own full-height tab alongside the system built-in `📦 概览` tab.
  *
- * Preserves mounted custom iframes across background polls so inputs & scroll never reset.
+ * Preserves mounted custom iframes across background polls so inputs & scroll never reset,
+ * and auto-fits box iframe heights via same-origin ResizeObserver + visibility re-measurement.
  */
 
 (() => {
   const TAB_STORAGE_KEY = 'prism_dock_drawer_tab';
+  const MIN_BOX_H = 80;
+  const MAX_BOX_H = 1400;
 
   function escHtml(v) {
     return String(v ?? '')
@@ -58,6 +61,98 @@
         '*'
       );
     } catch {}
+  }
+
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 10;
+  }
+
+  function measureIframeContentHeight(iframe) {
+    try {
+      if (!iframe || !isElementVisible(iframe)) return 0;
+      const doc = iframe.contentDocument;
+      if (!doc || !doc.body) return 0;
+      const win = doc.defaultView;
+      const bodyRectH = Math.ceil(doc.body.getBoundingClientRect().height || 0);
+      const bodyOffH = doc.body.offsetHeight || 0;
+      let maxBottom = Math.max(bodyRectH, bodyOffH);
+      for (const ch of doc.body.children) {
+        if (!ch || ch.tagName === 'SCRIPT' || ch.tagName === 'STYLE') continue;
+        const cs = win ? win.getComputedStyle(ch) : null;
+        if (cs && (cs.display === 'none' || cs.position === 'fixed')) continue;
+        const r = ch.getBoundingClientRect();
+        if (r.height <= 0 && r.bottom <= 0) continue;
+        const mb = cs ? parseFloat(cs.marginBottom || '0') || 0 : 0;
+        maxBottom = Math.max(maxBottom, Math.ceil(r.bottom + mb));
+      }
+      const padBottom = win ? parseFloat(win.getComputedStyle(doc.body).paddingBottom || '0') || 0 : 0;
+      const measured = Math.max(bodyRectH, bodyOffH, maxBottom + Math.ceil(padBottom));
+      return measured > 0 ? measured + 4 : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function applyBoxHeight(rec, hintHeight = 0) {
+    if (!rec?.iframe) return;
+    if (!isElementVisible(rec.wrap)) return;
+    const measured = measureIframeContentHeight(rec.iframe);
+    const target = measured > 0 ? measured : Number(hintHeight || 0);
+    if (!target || target <= 0) return;
+    const clamped = Math.max(MIN_BOX_H, Math.min(MAX_BOX_H, Math.round(target)));
+    if (rec.lastAppliedHeight !== clamped) {
+      rec.lastAppliedHeight = clamped;
+      rec.iframe.style.height = `${clamped}px`;
+    }
+  }
+
+  function cleanupBoxObservers(rec) {
+    if (!rec) return;
+    try { rec.resizeObserver?.disconnect(); } catch {}
+    try { rec.mutationObserver?.disconnect(); } catch {}
+    rec.resizeObserver = null;
+    rec.mutationObserver = null;
+  }
+
+  function attachBoxAutoMeasure(rec) {
+    cleanupBoxObservers(rec);
+    const iframe = rec?.iframe;
+    if (!iframe) return;
+    try {
+      const doc = iframe.contentDocument;
+      if (!doc || !doc.body) return;
+      const schedule = () => {
+        if (rec.measureRaf) cancelAnimationFrame(rec.measureRaf);
+        rec.measureRaf = requestAnimationFrame(() => {
+          rec.measureRaf = 0;
+          applyBoxHeight(rec);
+        });
+      };
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(schedule);
+        ro.observe(doc.body);
+        rec.resizeObserver = ro;
+      }
+      if (typeof MutationObserver !== 'undefined') {
+        const mo = new MutationObserver(schedule);
+        mo.observe(doc.body, { childList: true, subtree: true, attributes: true });
+        rec.mutationObserver = mo;
+      }
+      // Re-measure right away and after async fonts/fetch paint
+      schedule();
+      setTimeout(schedule, 120);
+      setTimeout(schedule, 420);
+    } catch {}
+  }
+
+  function remeasureAllVisibleBoxes(shell) {
+    if (!shell) return;
+    if (!isElementVisible(shell.overviewPane)) return;
+    for (const rec of shell.boxIframes.values()) {
+      applyBoxHeight(rec);
+    }
   }
 
   function renderCardHtml(panel, panelIdx, opts) {
@@ -147,13 +242,25 @@
       panesWrap,
       overviewPane,
       tabPanes: new Map(), // plugin_id -> { pane, iframe, entry, lastProfile, lastTheme }
-      boxIframes: new Map(), // plugin_id -> { wrap, iframe, entry, lastProfile, lastTheme, lastTagFilter }
+      boxIframes: new Map(), // plugin_id -> { wrap, iframe, entry, lastProfile, lastTheme, lastTagFilter, lastAppliedHeight, resizeObserver, mutationObserver, measureRaf }
       boxCards: new Map(), // plugin_id -> { wrap, lastHtml }
       emptyBoxEl: null,
       activeTab: localStorage.getItem(TAB_STORAGE_KEY) || '',
       lastPanels: [],
       lastOpts: null,
+      paneResizeObserver: null,
     };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        if (isElementVisible(overviewPane)) {
+          requestAnimationFrame(() => remeasureAllVisibleBoxes(shell));
+        }
+      });
+      ro.observe(overviewPane);
+      shell.paneResizeObserver = ro;
+    }
+
     container.__drawerShell = shell;
     return shell;
   }
@@ -248,6 +355,10 @@
             localStorage.setItem(TAB_STORAGE_KEY, next);
           } catch {}
           render(container, { ...shell.lastOpts, forceRefresh: false });
+          if (next === '__overview__') {
+            requestAnimationFrame(() => remeasureAllVisibleBoxes(shell));
+            setTimeout(() => remeasureAllVisibleBoxes(shell), 120);
+          }
         });
       });
     } else {
@@ -265,6 +376,7 @@
     );
     for (const [pid, rec] of shell.boxIframes.entries()) {
       if (!activeBoxCustomIds.has(pid)) {
+        cleanupBoxObservers(rec);
         rec.wrap.remove();
         shell.boxIframes.delete(pid);
       }
@@ -309,15 +421,31 @@
         if (panel.drawer_entry) {
           let rec = shell.boxIframes.get(panel.plugin_id);
           if (!rec || rec.entry !== panel.drawer_entry) {
-            if (rec) rec.wrap.remove();
+            if (rec) {
+              cleanupBoxObservers(rec);
+              rec.wrap.remove();
+            }
             const wrap = document.createElement('div');
             wrap.className = 'drawer-custom-box';
             const iframe = document.createElement('iframe');
             iframe.className = 'drawer-iframe-box';
             iframe.setAttribute('data-plugin-drawer-id', panel.plugin_id);
             const initH = Number(panel.drawer_height || 0);
-            iframe.style.height = `${initH >= 80 ? initH : 240}px`;
+            iframe.style.height = `${initH >= MIN_BOX_H ? initH : 240}px`;
             iframe.src = buildDrawerIframeUrl(panel, profileId, theme);
+            rec = {
+              wrap,
+              iframe,
+              entry: panel.drawer_entry,
+              lastProfile: profileId,
+              lastTheme: theme,
+              lastTagFilter: opts.tagFilter,
+              lastAppliedHeight: initH >= MIN_BOX_H ? initH : 240,
+              resizeObserver: null,
+              mutationObserver: null,
+              measureRaf: 0,
+            };
+            const currentRec = rec;
             iframe.addEventListener('load', () => {
               postContextToIframe(
                 iframe,
@@ -326,16 +454,17 @@
                 false,
                 shell.lastOpts?.tagFilter
               );
+              attachBoxAutoMeasure(currentRec);
             });
             wrap.appendChild(iframe);
             shell.overviewPane.appendChild(wrap);
-            rec = { wrap, iframe, entry: panel.drawer_entry, lastProfile: profileId, lastTheme: theme, lastTagFilter: opts.tagFilter };
             shell.boxIframes.set(panel.plugin_id, rec);
           } else if (rec.lastProfile !== profileId || rec.lastTheme !== theme || rec.lastTagFilter !== opts.tagFilter || forceRefresh) {
             rec.lastProfile = profileId;
             rec.lastTheme = theme;
             rec.lastTagFilter = opts.tagFilter;
             postContextToIframe(rec.iframe, profileId, theme, forceRefresh, opts.tagFilter);
+            requestAnimationFrame(() => applyBoxHeight(rec));
           }
         } else {
           const cardHtml = renderCardHtml(panel, idx, opts);
@@ -401,10 +530,14 @@
       }
     }
 
-    // 5. Show only active pane
-    shell.overviewPane.style.display = shell.activeTab === '__overview__' ? 'flex' : 'none';
+    // 5. Show only active pane & immediately re-fit visible boxes
+    const showOverview = shell.activeTab === '__overview__';
+    shell.overviewPane.style.display = showOverview ? 'flex' : 'none';
     for (const [pid, rec] of shell.tabPanes.entries()) {
       rec.pane.style.display = shell.activeTab === pid ? 'flex' : 'none';
+    }
+    if (showOverview) {
+      requestAnimationFrame(() => remeasureAllVisibleBoxes(shell));
     }
   }
 
@@ -434,6 +567,7 @@
         postContextToIframe(rec.iframe, effProfile, effTheme, forceRefresh, effTag);
       }
     }
+    requestAnimationFrame(() => remeasureAllVisibleBoxes(shell));
   }
 
   function handleResize(container, pluginId, height) {
@@ -441,9 +575,14 @@
     if (!shell || !pluginId) return;
     const rec = shell.boxIframes.get(pluginId);
     if (!rec?.iframe) return;
-    const h = Math.max(80, Math.min(900, Math.round(Number(height) || 240)));
-    rec.iframe.style.height = `${h}px`;
+    applyBoxHeight(rec, height);
   }
 
-  window.PrismDrawerHost = { render, syncContext, handleResize };
+  function remeasure(container) {
+    const shell = container?.__drawerShell;
+    if (!shell) return;
+    remeasureAllVisibleBoxes(shell);
+  }
+
+  window.PrismDrawerHost = { render, syncContext, handleResize, remeasure };
 })();

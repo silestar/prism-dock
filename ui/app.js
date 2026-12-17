@@ -252,7 +252,13 @@ window.refreshBootstrap = refreshBootstrap;
 
 async function refreshPanels() {
   try {
-    const q = state.selectedProfileId ? `?profile_id=${encodeURIComponent(state.selectedProfileId)}` : '';
+    let q = '';
+    if (state.selectedProfileId) {
+      q = `?profile_id=${encodeURIComponent(state.selectedProfileId)}`;
+    } else if (state.appFilter && state.appFilter.startsWith('app:')) {
+      const appId = state.appFilter.slice(4).trim();
+      if (appId) q = `?app_id=${encodeURIComponent(appId)}`;
+    }
     const data = await api('GET', `/api/plugins/panels${q}`);
     state.panels = data.panels || [];
   } catch {
@@ -1528,6 +1534,32 @@ function togglePluginDrawer() {
   state.pluginDrawerOpen = !state.pluginDrawerOpen;
   renderHeaderStatus();
   renderWorkspace();
+  if (state.pluginDrawerOpen) {
+    const body = document.getElementById('pluginDrawerBody');
+    if (body && window.PrismDrawerHost?.remeasure) {
+      requestAnimationFrame(() => window.PrismDrawerHost.remeasure(body));
+      setTimeout(() => window.PrismDrawerHost.remeasure(body), 120);
+    }
+  }
+}
+
+async function refreshDrawerNow() {
+  const btn = document.getElementById('btnRefreshDrawer');
+  if (btn) btn.classList.add('is-spinning');
+  try {
+    await refreshPanels();
+    renderPluginDrawer(true);
+    const body = document.getElementById('pluginDrawerBody');
+    if (body && window.PrismDrawerHost?.remeasure) {
+      requestAnimationFrame(() => window.PrismDrawerHost.remeasure(body));
+      setTimeout(() => window.PrismDrawerHost.remeasure(body), 240);
+    }
+    toast('↻ 抽屉插件已刷新');
+  } catch (err) {
+    toast(`刷新抽屉失败: ${err.message}`);
+  } finally {
+    if (btn) setTimeout(() => btn.classList.remove('is-spinning'), 320);
+  }
 }
 
 async function toggleWindowMode() {
@@ -1667,19 +1699,74 @@ async function closeModal(id) {
 }
 
 function closeBackdrop(e, id) {
-  if (e.target.id === id) closeModal(id);
+  if (e.target.id !== id) return;
+  const backdrop = document.getElementById(id);
+  const mode = backdrop?.dataset?.dismiss || 'backdrop';
+  if (mode === 'manual') {
+    // Functional / form modals ignore accidental outside clicks; give a gentle tactile nudge.
+    const dlg = backdrop?.querySelector('.modal');
+    if (dlg) {
+      dlg.classList.remove('modal-nudge');
+      void dlg.offsetWidth;
+      dlg.classList.add('modal-nudge');
+      setTimeout(() => dlg.classList.remove('modal-nudge'), 260);
+    }
+    return;
+  }
+  closeModal(id);
 }
 
-// ---------------- Keyboard Shortcuts ----------------
+function getTopOpenModalId() {
+  const order = ['pluginWorkbenchModal', 'profileModal', 'pluginModal', 'settingsModal'];
+  for (const id of order) {
+    if (document.getElementById(id)?.classList.contains('open')) return id;
+  }
+  return null;
+}
+
+// ---------------- Native App Input / Context Guard & Keyboard Shortcuts ----------------
+
+function isEditableTarget(el) {
+  if (!el) return false;
+  const tag = String(el.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return !el.readOnly && !el.disabled;
+  return Boolean(el.isContentEditable);
+}
+
+document.addEventListener('contextmenu', (e) => {
+  const sel = window.getSelection ? String(window.getSelection()).trim() : '';
+  if (isEditableTarget(e.target) || sel.length > 0) return;
+  e.preventDefault();
+});
 
 document.addEventListener('keydown', (e) => {
-  if (e.ctrlKey && e.key.toLowerCase() === 'k') {
+  const k = (e.key || '').toLowerCase();
+  // Block browser-like reload/print/save/view-source shortcuts on PrismDock UI chrome
+  if (k === 'f5' || ((e.ctrlKey || e.metaKey) && ['r', 'p', 's', 'u'].includes(k))) {
+    e.preventDefault();
+    return;
+  }
+  if (k === 'escape') {
+    const comboMenu = document.getElementById('proxyComboMenu');
+    if (comboMenu?.classList.contains('open')) {
+      e.preventDefault();
+      comboMenu.classList.remove('open');
+      return;
+    }
+    const topModal = getTopOpenModalId();
+    if (topModal) {
+      e.preventDefault();
+      closeModal(topModal);
+      return;
+    }
+  }
+  if (e.ctrlKey && k === 'k') {
     e.preventDefault();
     document.getElementById('searchInput')?.focus();
     return;
   }
   if (!e.altKey) return;
-  if (e.key.toLowerCase() === 'p') {
+  if (k === 'p') {
     e.preventDefault();
     togglePluginDrawer();
   } else if (/^[1-9]$/.test(e.key)) {

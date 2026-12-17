@@ -536,6 +536,9 @@ window.addEventListener('message', async (ev) => {
       await refreshPanels();
       renderPluginDrawer(true);
     }
+  } else if (msg.type === 'prismdock-close-modal') {
+    const topId = typeof getTopOpenModalId === 'function' ? getTopOpenModalId() : 'pluginWorkbenchModal';
+    if (topId) await closeModal(topId);
   } else if (msg.type === 'prismdock-drawer-resize' && msg.plugin_id && msg.height) {
     const body = document.getElementById('pluginDrawerBody');
     if (body && window.PrismDrawerHost) {
