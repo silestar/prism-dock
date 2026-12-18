@@ -66,6 +66,9 @@ class PluginManifest:
     drawer_label: str = ""
     drawer_icon: str = ""
     drawer_height: int = 0
+    drawer_scopes: tuple[str, ...] = ("overview", "profile")
+    overview_drawer: dict[str, Any] = field(default_factory=dict)
+    profile_drawer: dict[str, Any] = field(default_factory=dict)
     default_enabled: bool = False
     is_example: bool = False
     is_private: bool = False
@@ -106,6 +109,9 @@ class PluginManifest:
             "drawer_label": self.drawer_label or self.ui_label or self.name,
             "drawer_icon": self.drawer_icon or self.ui_icon or "🧩",
             "drawer_height": self.drawer_height,
+            "drawer_scopes": list(self.drawer_scopes),
+            "overview_drawer": dict(self.overview_drawer),
+            "profile_drawer": dict(self.profile_drawer),
             "default_enabled": self.default_enabled,
             "is_example": self.is_example,
             "is_private": self.is_private,
@@ -393,6 +399,21 @@ class PluginRegistry:
                         if isinstance(raw_sort_metrics, list)
                         else ()
                     )
+                    raw_scopes = raw.get("drawer_scopes")
+                    if isinstance(raw_scopes, str):
+                        raw_scopes = [raw_scopes]
+                    if isinstance(raw_scopes, (list, tuple)):
+                        norm_scopes = tuple(
+                            s for s in (str(x).strip().lower() for x in raw_scopes)
+                            if s in ("overview", "profile")
+                        )
+                    else:
+                        norm_scopes = ("overview", "profile")
+                    if not norm_scopes:
+                        norm_scopes = ("overview", "profile")
+                    ov_drawer = dict(raw.get("overview_drawer")) if isinstance(raw.get("overview_drawer"), dict) else {}
+                    pf_drawer = dict(raw.get("profile_drawer")) if isinstance(raw.get("profile_drawer"), dict) else {}
+
                     manifest = PluginManifest(
                         id=str(raw["id"]),
                         name=str(raw["name"]),
@@ -426,6 +447,9 @@ class PluginRegistry:
                         drawer_label=str(raw.get("drawer_label", "")).strip(),
                         drawer_icon=str(raw.get("drawer_icon", "")).strip(),
                         drawer_height=int(raw.get("drawer_height", 0) or 0),
+                        drawer_scopes=norm_scopes,
+                        overview_drawer=ov_drawer,
+                        profile_drawer=pf_drawer,
                         default_enabled=bool(raw.get("default_enabled", False)),
                         is_example=bool(raw.get("is_example", child.name.startswith("_"))),
                         is_private=bool(raw.get("is_private", is_private_root)),
@@ -454,7 +478,12 @@ class PluginRegistry:
         rec = self._records.get(plugin_id)
         if not rec or not rec.enabled or rec.manifest.plugin_dir is None:
             return None
-        default_entry = rec.manifest.ui_entry or rec.manifest.drawer_entry
+        default_entry = (
+            rec.manifest.ui_entry
+            or rec.manifest.drawer_entry
+            or str(rec.manifest.overview_drawer.get("entry") or "").strip()
+            or str(rec.manifest.profile_drawer.get("entry") or "").strip()
+        )
         if not (default_entry or rel_path):
             return None
         plugin_root = rec.manifest.plugin_dir.resolve()
@@ -775,13 +804,19 @@ class PluginRegistry:
         profile: dict[str, Any] | None,
         *,
         app_filter: str = "",
+        view_scope: str = "",
     ) -> list[dict[str, Any]]:
+        clean_scope = str(view_scope or "").strip().lower()
+        if clean_scope not in ("overview", "profile"):
+            clean_scope = "profile" if profile else "overview"
+
         if not profile:
             clean_filter = str(app_filter or "").strip().lower()
             apps: list[str] = [clean_filter] if clean_filter and clean_filter != "global" else []
         else:
             app_id = (profile.get("app_id") or "").strip().lower()
             apps = [app_id] if app_id else list(profile.get("apps", []))
+
         panels = []
         for rec in self.get_active_for_apps(apps):
             assert rec.instance is not None
@@ -793,20 +828,85 @@ class PluginRegistry:
                 panel = dict(raw_panel) if isinstance(raw_panel, dict) else {}
             except Exception as exc:  # noqa: BLE001
                 panel = {"error": str(exc), "cards": []}
+
+            raw_scopes = (
+                panel.get("drawer_scopes")
+                or panel.get("scopes")
+                or panel.get("drawer_scope")
+                or m.drawer_scopes
+            )
+            if isinstance(raw_scopes, str):
+                raw_scopes = [raw_scopes]
+            allowed_scopes = [
+                s
+                for s in (str(x).strip().lower() for x in (raw_scopes or ()))
+                if s in ("overview", "profile")
+            ] or ["overview", "profile"]
+            if clean_scope not in allowed_scopes:
+                continue
+
+            scope_cfg = (m.overview_drawer if clean_scope == "overview" else m.profile_drawer) or {}
+            if isinstance(panel.get(f"{clean_scope}_drawer"), dict):
+                scope_cfg = {**scope_cfg, **panel[f"{clean_scope}_drawer"]}
+
+            scope_entry = str(
+                panel.get(f"{clean_scope}_entry")
+                or scope_cfg.get("entry")
+                or scope_cfg.get("drawer_entry")
+                or panel.get("drawer_entry")
+                or m.drawer_entry
+                or ""
+            ).strip()
+            scope_label = str(
+                panel.get(f"{clean_scope}_label")
+                or scope_cfg.get("label")
+                or scope_cfg.get("drawer_label")
+                or panel.get("drawer_label")
+                or m.drawer_label
+                or m.ui_label
+                or m.name
+            ).strip()
+            scope_icon = str(
+                panel.get(f"{clean_scope}_icon")
+                or scope_cfg.get("icon")
+                or scope_cfg.get("drawer_icon")
+                or panel.get("drawer_icon")
+                or m.drawer_icon
+                or m.ui_icon
+                or "🧩"
+            ).strip()
+            scope_height = int(
+                panel.get(f"{clean_scope}_height")
+                or scope_cfg.get("height")
+                or scope_cfg.get("drawer_height")
+                or panel.get("drawer_height")
+                or m.drawer_height
+                or 0
+            )
+            explicit_mode = str(
+                panel.get(f"{clean_scope}_mode")
+                or scope_cfg.get("mode")
+                or scope_cfg.get("drawer_mode")
+                or panel.get("drawer_mode")
+                or m.drawer_mode
+                or ""
+            ).strip().lower()
+            if explicit_mode not in ("tab", "box"):
+                explicit_mode = "tab" if scope_entry else "box"
+
             panel.setdefault("plugin_id", m.id)
             panel.setdefault("title", m.name)
             panel.setdefault("target_app", m.target_app)
-            panel.setdefault("drawer_entry", m.drawer_entry)
-            panel.setdefault("drawer_label", m.drawer_label or m.ui_label or m.name)
-            panel.setdefault("drawer_icon", m.drawer_icon or m.ui_icon or "🧩")
-            panel.setdefault("drawer_height", m.drawer_height)
+            panel["view_scope"] = clean_scope
+            panel["drawer_scopes"] = allowed_scopes
+            panel["drawer_entry"] = scope_entry
+            panel["drawer_label"] = scope_label
+            panel["drawer_icon"] = scope_icon
+            panel["drawer_height"] = scope_height
+            panel["drawer_mode"] = explicit_mode
             panel.setdefault("ui_entry", m.ui_entry)
             panel.setdefault("ui_label", m.ui_label or m.name)
             panel.setdefault("ui_icon", m.ui_icon or "🧩")
-            explicit_mode = str(panel.get("drawer_mode") or m.drawer_mode or "").strip().lower()
-            if explicit_mode not in ("tab", "box"):
-                explicit_mode = "tab" if panel.get("drawer_entry") else "box"
-            panel["drawer_mode"] = explicit_mode
             panels.append(panel)
         return panels
 

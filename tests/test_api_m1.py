@@ -1275,6 +1275,141 @@ class TestLocalApiServerM1(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_v140_batch_actions_and_pinned_profiles(self) -> None:
+        p1 = self.runtime.profiles.create_profile(
+            name="批量测试号 A",
+            engine_id="webview2-embedded",
+            app_id="",
+            home_url="https://example.com",
+        )
+        p2 = self.runtime.profiles.create_profile(
+            name="批量测试号 B",
+            engine_id="fingerprint-chromium",
+            start_urls=["https://example.org"],
+        )
+
+        # 1. Pin persistence via /api/settings
+        pin_res = self.client.put(
+            "/api/settings",
+            headers=self.headers,
+            json={"pinned_profile_ids": [p2["id"], p1["id"]]},
+        )
+        self.assertEqual(pin_res.status_code, 200)
+        self.assertEqual(pin_res.json()["settings"]["pinned_profile_ids"], [p2["id"], p1["id"]])
+
+        # 2. Batch assign_tag + remove_tag
+        add_tag = self.client.post(
+            "/api/profiles/batch",
+            headers=self.headers,
+            json={"action": "assign_tag", "profile_ids": [p1["id"], p2["id"]], "tag": "主力号"},
+        )
+        self.assertEqual(add_tag.status_code, 200)
+        self.assertEqual(add_tag.json()["updated_count"], 2)
+        self.assertIn("主力号", self.runtime.profiles.get_profile(p1["id"])["tags"])
+        self.assertIn("主力号", self.runtime.profiles.get_profile(p2["id"])["tags"])
+
+        rm_tag = self.client.post(
+            "/api/profiles/batch",
+            headers=self.headers,
+            json={"action": "remove_tag", "profile_ids": [p1["id"]], "tag": "主力号"},
+        )
+        self.assertEqual(rm_tag.status_code, 200)
+        self.assertNotIn("主力号", self.runtime.profiles.get_profile(p1["id"])["tags"])
+        self.assertIn("主力号", self.runtime.profiles.get_profile(p2["id"])["tags"])
+
+        # 3. Batch assign_relay (custom proxy -> direct reset)
+        relay_res = self.client.post(
+            "/api/profiles/batch",
+            headers=self.headers,
+            json={"action": "assign_relay", "profile_ids": [p1["id"], p2["id"]], "custom_proxy": "http://127.0.0.1:7897"},
+        )
+        self.assertEqual(relay_res.status_code, 200)
+        self.assertEqual(self.runtime.profiles.get_profile(p1["id"])["custom_proxy"], "http://127.0.0.1:7897")
+
+        # 4. Batch close (safe no-op on offline profiles)
+        close_res = self.client.post(
+            "/api/profiles/batch",
+            headers=self.headers,
+            json={"action": "close", "profile_ids": [p1["id"], p2["id"]]},
+        )
+        self.assertEqual(close_res.status_code, 200)
+        self.assertEqual(close_res.json()["updated_count"], 0)
+
+        # 5. Dual-scope plugin drawer filtering (`drawer_scopes`, `overview_drawer`, `profile_drawer`)
+        import json as _json
+
+        sc_dir = self.tmp_dir / "data" / "plugins" / "scope-test"
+        sc_dir.mkdir(parents=True, exist_ok=True)
+        (sc_dir / "ov.html").write_text("<html><body>ov</body></html>", encoding="utf-8")
+        (sc_dir / "pf.html").write_text("<html><body>pf</body></html>", encoding="utf-8")
+        (sc_dir / "manifest.json").write_text(
+            _json.dumps(
+                {
+                    "id": "scope-test",
+                    "name": "Dual Scope Panel",
+                    "version": "1.0.0",
+                    "target_app": "global",
+                    "default_enabled": True,
+                    "drawer_scopes": ["overview", "profile"],
+                    "overview_drawer": {"entry": "ov.html", "mode": "box", "label": "总览视图", "height": 180},
+                    "profile_drawer": {"entry": "pf.html", "mode": "tab", "label": "身份视图"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (sc_dir / "plugin.py").write_text(
+            "from core.plugin_system import BasePlugin\n"
+            "class ScopePlugin(BasePlugin):\n"
+            "    def get_panel_state(self, profile):\n"
+            "        return {'title': 'Scope'}\n"
+            "def create_plugin(m):\n"
+            "    return ScopePlugin(m)\n",
+            encoding="utf-8",
+        )
+        ov_only_dir = self.tmp_dir / "data" / "plugins" / "ov-only"
+        ov_only_dir.mkdir(parents=True, exist_ok=True)
+        (ov_only_dir / "manifest.json").write_text(
+            _json.dumps(
+                {
+                    "id": "ov-only",
+                    "name": "Overview Only",
+                    "version": "1.0.0",
+                    "target_app": "global",
+                    "default_enabled": True,
+                    "drawer_scopes": ["overview"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (ov_only_dir / "plugin.py").write_text(
+            "from core.plugin_system import BasePlugin\n"
+            "class OvPlugin(BasePlugin):\n"
+            "    def get_panel_state(self, profile):\n"
+            "        return {'title': 'OvOnly'}\n"
+            "def create_plugin(m):\n"
+            "    return OvPlugin(m)\n",
+            encoding="utf-8",
+        )
+        self.runtime.plugins.discover_and_load()
+
+        ov_panels = self.client.get("/api/plugins/panels?view_scope=overview", headers=self.headers).json()["panels"]
+        ov_by_id = {x["plugin_id"]: x for x in ov_panels}
+        self.assertIn("ov-only", ov_by_id)
+        self.assertIn("scope-test", ov_by_id)
+        self.assertEqual(ov_by_id["scope-test"]["drawer_entry"], "ov.html")
+        self.assertEqual(ov_by_id["scope-test"]["drawer_mode"], "box")
+        self.assertEqual(ov_by_id["scope-test"]["drawer_height"], 180)
+
+        pf_panels = self.client.get(
+            f"/api/plugins/panels?view_scope=profile&profile_id={p1['id']}",
+            headers=self.headers,
+        ).json()["panels"]
+        pf_by_id = {x["plugin_id"]: x for x in pf_panels}
+        self.assertNotIn("ov-only", pf_by_id)
+        self.assertIn("scope-test", pf_by_id)
+        self.assertEqual(pf_by_id["scope-test"]["drawer_entry"], "pf.html")
+        self.assertEqual(pf_by_id["scope-test"]["drawer_mode"], "tab")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

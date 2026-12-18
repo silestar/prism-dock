@@ -35,6 +35,7 @@ from desktop.win32_helpers import (
     THEME_BG,
     THEME_POPOVER_BG,
     TOPBAR_HEIGHT,
+    apply_win11_dark_titlebar,
     apply_win11_rounded_corners,
     configure_app_ui_webview,
     create_app_icon,
@@ -999,6 +1000,11 @@ class HybridDesktopShell:
         if self._drawer_panel is not None:
             self._drawer_panel.BackColor = bg
         try:
+            if self._form.IsHandleCreated:
+                apply_win11_dark_titlebar(int(self._form.Handle.ToInt64()), self._theme == "dark")
+        except Exception:
+            pass
+        try:
             if self._ui_wv is not None and not self._ui_wv.IsDisposed:
                 self._ui_wv.DefaultBackgroundColor = bg
             for wv, fn_name, color in (
@@ -1136,6 +1142,11 @@ class HybridDesktopShell:
                 self._suspend_hidden_embedded_on_ui(suspend_all=True)
 
         def on_shown(_s: Any, _e: Any) -> None:
+            try:
+                if self._form.IsHandleCreated:
+                    apply_win11_dark_titlebar(int(self._form.Handle.ToInt64()), self._theme == "dark")
+            except Exception:
+                pass
             ui_opts = net["CoreWebView2EnvironmentOptions"]()
             ui_env_task = net["CoreWebView2Environment"].CreateAsync(
                 None,

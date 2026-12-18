@@ -25,21 +25,30 @@ const COMMON_TIMEZONES = [
   { value: 'UTC', label: '协调世界时 (UTC)' },
 ];
 
-async function openProfileModal(editId = null) {
+async function openProfileModal(editId = null, seedCopy = null) {
   if (state.embedded.visible) {
     state.restoreEmbeddedAfterModal = true;
     await setEmbeddedViewVisible(false);
   }
   state.editingProfileId = editId || null;
   const editing = editId ? state.profiles.find((p) => p.id === editId) : null;
+  const draft = editing || (seedCopy
+    ? {
+        ...seedCopy,
+        id: '',
+        name: seedCopy.id ? `${seedCopy.name || ''} 副本`.trim() : '',
+      }
+    : null);
 
   document.getElementById('profileModalTitle').textContent = editing
     ? `⚙ 账号设置与配置 · ${editing.name}`
-    : '➕ 新建隔离身份档案';
+    : seedCopy?.id
+      ? `📋 复制创建身份档案 · ${seedCopy.name || ''}`
+      : '➕ 新建隔离身份档案';
 
   const hasProxyPool = Boolean(state.capabilities?.proxy_pool);
-  const initRelayId = editing?.relay_id || '';
-  const initCustomProxy = (editing?.custom_proxy || '').trim();
+  const initRelayId = draft?.relay_id || '';
+  const initCustomProxy = (draft?.custom_proxy || '').trim();
   const matchedPoolNode = hasProxyPool && initRelayId && !initCustomProxy
     ? state.relays.nodes.find((n) => n.id === initRelayId) || null
     : null;
@@ -101,10 +110,10 @@ async function openProfileModal(editId = null) {
     </div>
     `;
 
-  const curEngine = editing?.engine_id || 'webview2-embedded';
+  const curEngine = draft?.engine_id || 'webview2-embedded';
   const defaultApp = state.apps[0]?.target_app || '';
-  const curAppId = editing
-    ? (editing.app_id || '').toLowerCase()
+  const curAppId = draft && draft.app_id !== undefined
+    ? (draft.app_id || '').toLowerCase()
     : defaultApp;
   const hasCurInApps = !curAppId || state.apps.some((a) => a.target_app === curAppId);
 
@@ -119,7 +128,7 @@ async function openProfileModal(editId = null) {
     ),
   ].join('');
 
-  const curTz = (editing?.custom_timezone || '').trim();
+  const curTz = (draft?.custom_timezone || '').trim();
   const isPresetTz = !curTz || COMMON_TIMEZONES.some((z) => z.value === curTz);
   const tzPresetOpts = [
     `<option value="" ${!curTz ? 'selected' : ''}>自动按出口 IP 对齐（留空 · 推荐）</option>`,
@@ -146,33 +155,33 @@ async function openProfileModal(editId = null) {
 
     <div class="form-field" id="pfHomeUrlWrap" style="display:none;">
       <label>目标站点入口网址（通用网站容器必填，自动按根域名过滤 Cookie）</label>
-      <input id="pfHomeUrl" value="${escapeHtml(editing?.home_url || '')}" oninput="onModalHomeUrlInput()" placeholder="例如：https://app.example.com" />
+      <input id="pfHomeUrl" value="${escapeHtml(draft?.home_url || '')}" oninput="onModalHomeUrlInput()" placeholder="例如：https://app.example.com" />
     </div>
 
     <div class="form-field" id="pfStartUrlsWrap" style="display:none;">
       <label>默认打开网址（选填，每行一个；留空则打开空白新标签自由浏览）</label>
-      <textarea id="pfStartUrls" rows="2" placeholder="例如：\nhttps://example.com\nhttps://docs.example.com">${escapeHtml((editing?.start_urls || []).join('\n'))}</textarea>
+      <textarea id="pfStartUrls" rows="2" placeholder="例如：\nhttps://example.com\nhttps://docs.example.com">${escapeHtml((draft?.start_urls || []).join('\n'))}</textarea>
     </div>
 
     <div class="form-grid">
       <div class="form-field">
         <label>账号名称 / 备注名 *</label>
-        <input id="pfName" value="${escapeHtml(editing?.name || '')}" placeholder="例如：主力号 01 · 美西" />
+        <input id="pfName" value="${escapeHtml(draft?.name || '')}" placeholder="例如：主力号 01 · 美西" />
       </div>
       <div class="form-field">
         <label>登录关联邮箱（仅本地备注）</label>
-        <input id="pfEmail" value="${escapeHtml(editing?.email || '')}" placeholder="account@example.com" />
+        <input id="pfEmail" value="${escapeHtml(draft?.email || '')}" placeholder="account@example.com" />
       </div>
     </div>
 
     <div class="form-grid">
       <div class="form-field">
         <label>备注说明（选填）</label>
-        <input id="pfNotes" value="${escapeHtml(editing?.notes || '')}" placeholder="如：Pro 订阅 / 备用号" />
+        <input id="pfNotes" value="${escapeHtml(draft?.notes || '')}" placeholder="如：Pro 订阅 / 备用号" />
       </div>
       <div class="form-field">
         <label>分组标签（选填，多个标签用逗号分隔）</label>
-        <input id="pfTags" value="${escapeHtml((editing?.tags || []).join(', '))}" placeholder="例如：主力, 调研, 免费备用" />
+        <input id="pfTags" value="${escapeHtml((draft?.tags || []).join(', '))}" placeholder="例如：主力, 调研, 免费备用" />
       </div>
     </div>
 
@@ -184,9 +193,9 @@ async function openProfileModal(editId = null) {
       <div class="form-field">
         <label>浏览器界面语言</label>
         <select id="pfLang">
-          <option value="en-US" ${(editing?.lang || 'en-US') === 'en-US' ? 'selected' : ''}>English (en-US · 推荐)</option>
-          <option value="zh-CN" ${editing?.lang === 'zh-CN' ? 'selected' : ''}>简体中文 (zh-CN)</option>
-          <option value="ja-JP" ${editing?.lang === 'ja-JP' ? 'selected' : ''}>日本語 (ja-JP)</option>
+          <option value="en-US" ${(draft?.lang || 'en-US') === 'en-US' ? 'selected' : ''}>English (en-US · 推荐)</option>
+          <option value="zh-CN" ${draft?.lang === 'zh-CN' ? 'selected' : ''}>简体中文 (zh-CN)</option>
+          <option value="ja-JP" ${draft?.lang === 'ja-JP' ? 'selected' : ''}>日本語 (ja-JP)</option>
         </select>
       </div>
       <div class="form-field">

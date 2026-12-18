@@ -33,22 +33,32 @@
     return `<span class="app-pill app-global">${escHtml(key.toUpperCase())}</span>`;
   }
 
-  function buildDrawerIframeUrl(panel, profileId, theme) {
+  function buildDrawerIframeUrl(panel, profileId, theme, viewScope = 'overview') {
     const rel = String(panel.drawer_entry || '').replace(/^\/+/, '');
     const qs = new URLSearchParams({
       theme: theme || 'dark',
       profile: profileId || '',
       mode: panel.drawer_mode || 'tab',
+      scope: viewScope || (profileId ? 'profile' : 'overview'),
     });
     return `/plugin-ui/${encodeURIComponent(panel.plugin_id)}/${rel}?${qs.toString()}`;
   }
 
-  function postContextToIframe(iframe, profileId, theme, forceRefresh = false, tagFilter = undefined) {
+  function postContextToIframe(
+    iframe,
+    profileId,
+    theme,
+    forceRefresh = false,
+    tagFilter = undefined,
+    viewScope = undefined
+  ) {
     try {
       if (!iframe || !iframe.contentWindow) return;
+      const scope = viewScope || (profileId ? 'profile' : 'overview');
       const payload = {
         type: 'prismdock-context',
         profile_id: profileId || '',
+        view_scope: scope,
         theme: theme || 'dark',
         refresh: Boolean(forceRefresh),
       };
@@ -303,28 +313,31 @@
     const shell = ensureShell(container);
     const panels = Array.isArray(opts.panels) ? opts.panels : [];
     const profileId = opts.profileId || '';
+    const viewScope = opts.viewScope || (profileId ? 'profile' : 'overview');
     const theme = opts.theme || 'dark';
     const forceRefresh = Boolean(opts.forceRefresh);
+    const scopeStorageKey = `${TAB_STORAGE_KEY}_${viewScope}`;
     shell.lastPanels = panels;
-    shell.lastOpts = opts;
+    shell.lastOpts = { ...opts, viewScope };
 
     const indexed = panels.map((p, idx) => ({ panel: p, idx }));
     const tabItems = indexed.filter((x) => x.panel.drawer_mode === 'tab');
     const boxItems = indexed.filter((x) => x.panel.drawer_mode !== 'tab');
     const multiTab = tabItems.length > 0;
 
-    // 1. Determine active tab
+    // 1. Determine active tab independently per viewScope
     const validTabIds = new Set(['__overview__', ...tabItems.map((x) => x.panel.plugin_id)]);
     if (!multiTab) {
       shell.activeTab = '__overview__';
-    } else if (!validTabIds.has(shell.activeTab)) {
-      const saved = localStorage.getItem(TAB_STORAGE_KEY) || '';
+    } else if (shell.lastViewScope !== viewScope || !validTabIds.has(shell.activeTab)) {
+      const saved = localStorage.getItem(scopeStorageKey) || '';
       if (validTabIds.has(saved)) {
         shell.activeTab = saved;
       } else {
         shell.activeTab = tabItems[0].panel.plugin_id;
       }
     }
+    shell.lastViewScope = viewScope;
 
     // 2. Render tab bar (only in multi-tab mode; always includes built-in Overview tab for all box plugins)
     if (multiTab) {
@@ -352,7 +365,7 @@
           const next = btn.getAttribute('data-dtab') || '__overview__';
           shell.activeTab = next;
           try {
-            localStorage.setItem(TAB_STORAGE_KEY, next);
+            localStorage.setItem(scopeStorageKey, next);
           } catch {}
           render(container, { ...shell.lastOpts, forceRefresh: false });
           if (next === '__overview__') {
@@ -420,7 +433,7 @@
       for (const { panel, idx } of boxItems) {
         if (panel.drawer_entry) {
           let rec = shell.boxIframes.get(panel.plugin_id);
-          if (!rec || rec.entry !== panel.drawer_entry) {
+          if (!rec || rec.entry !== panel.drawer_entry || rec.viewScope !== viewScope) {
             if (rec) {
               cleanupBoxObservers(rec);
               rec.wrap.remove();
@@ -432,11 +445,12 @@
             iframe.setAttribute('data-plugin-drawer-id', panel.plugin_id);
             const initH = Number(panel.drawer_height || 0);
             iframe.style.height = `${initH >= MIN_BOX_H ? initH : 240}px`;
-            iframe.src = buildDrawerIframeUrl(panel, profileId, theme);
+            iframe.src = buildDrawerIframeUrl(panel, profileId, theme, viewScope);
             rec = {
               wrap,
               iframe,
               entry: panel.drawer_entry,
+              viewScope,
               lastProfile: profileId,
               lastTheme: theme,
               lastTagFilter: opts.tagFilter,
@@ -452,7 +466,8 @@
                 shell.lastOpts?.profileId || '',
                 shell.lastOpts?.theme || 'dark',
                 false,
-                shell.lastOpts?.tagFilter
+                shell.lastOpts?.tagFilter,
+                shell.lastOpts?.viewScope || viewScope
               );
               attachBoxAutoMeasure(currentRec);
             });
@@ -463,7 +478,7 @@
             rec.lastProfile = profileId;
             rec.lastTheme = theme;
             rec.lastTagFilter = opts.tagFilter;
-            postContextToIframe(rec.iframe, profileId, theme, forceRefresh, opts.tagFilter);
+            postContextToIframe(rec.iframe, profileId, theme, forceRefresh, opts.tagFilter, viewScope);
             requestAnimationFrame(() => applyBoxHeight(rec));
           }
         } else {
@@ -496,25 +511,32 @@
     for (const { panel, idx } of tabItems) {
       let rec = shell.tabPanes.get(panel.plugin_id);
       if (panel.drawer_entry) {
-        if (!rec || !rec.iframe || rec.entry !== panel.drawer_entry) {
+        if (!rec || !rec.iframe || rec.entry !== panel.drawer_entry || rec.viewScope !== viewScope) {
           if (rec) rec.pane.remove();
           const pane = document.createElement('div');
           pane.className = 'drawer-pane drawer-pane-tab-iframe';
           const iframe = document.createElement('iframe');
           iframe.className = 'drawer-iframe-full';
           iframe.setAttribute('data-plugin-drawer-id', panel.plugin_id);
-          iframe.src = buildDrawerIframeUrl(panel, profileId, theme);
+          iframe.src = buildDrawerIframeUrl(panel, profileId, theme, viewScope);
           iframe.addEventListener('load', () => {
-            postContextToIframe(iframe, shell.lastOpts?.profileId || '', shell.lastOpts?.theme || 'dark', false);
+            postContextToIframe(
+              iframe,
+              shell.lastOpts?.profileId || '',
+              shell.lastOpts?.theme || 'dark',
+              false,
+              shell.lastOpts?.tagFilter,
+              shell.lastOpts?.viewScope || viewScope
+            );
           });
           pane.appendChild(iframe);
           shell.panesWrap.appendChild(pane);
-          rec = { pane, iframe, entry: panel.drawer_entry, lastProfile: profileId, lastTheme: theme };
+          rec = { pane, iframe, entry: panel.drawer_entry, viewScope, lastProfile: profileId, lastTheme: theme };
           shell.tabPanes.set(panel.plugin_id, rec);
         } else if (rec.lastProfile !== profileId || rec.lastTheme !== theme || forceRefresh) {
           rec.lastProfile = profileId;
           rec.lastTheme = theme;
-          postContextToIframe(rec.iframe, profileId, theme, forceRefresh);
+          postContextToIframe(rec.iframe, profileId, theme, forceRefresh, opts.tagFilter, viewScope);
         }
       } else {
         if (!rec || rec.iframe) {
@@ -541,22 +563,24 @@
     }
   }
 
-  function syncContext(container, { profileId, theme, tagFilter, forceRefresh = false } = {}) {
+  function syncContext(container, { profileId, theme, tagFilter, viewScope, forceRefresh = false } = {}) {
     const shell = container?.__drawerShell;
     if (!shell) return;
     if (shell.lastOpts) {
       if (profileId !== undefined) shell.lastOpts.profileId = profileId;
       if (theme !== undefined) shell.lastOpts.theme = theme;
       if (tagFilter !== undefined) shell.lastOpts.tagFilter = tagFilter;
+      if (viewScope !== undefined) shell.lastOpts.viewScope = viewScope;
     }
     const effProfile = profileId !== undefined ? profileId : shell.lastOpts?.profileId || '';
     const effTheme = theme !== undefined ? theme : shell.lastOpts?.theme || 'dark';
     const effTag = tagFilter !== undefined ? tagFilter : shell.lastOpts?.tagFilter;
+    const effScope = viewScope !== undefined ? viewScope : shell.lastOpts?.viewScope || (effProfile ? 'profile' : 'overview');
     for (const rec of shell.tabPanes.values()) {
       if (rec.iframe) {
         rec.lastProfile = effProfile;
         rec.lastTheme = effTheme;
-        postContextToIframe(rec.iframe, effProfile, effTheme, forceRefresh, effTag);
+        postContextToIframe(rec.iframe, effProfile, effTheme, forceRefresh, effTag, effScope);
       }
     }
     for (const rec of shell.boxIframes.values()) {
@@ -564,7 +588,7 @@
         rec.lastProfile = effProfile;
         rec.lastTheme = effTheme;
         rec.lastTagFilter = effTag;
-        postContextToIframe(rec.iframe, effProfile, effTheme, forceRefresh, effTag);
+        postContextToIframe(rec.iframe, effProfile, effTheme, forceRefresh, effTag, effScope);
       }
     }
     requestAnimationFrame(() => remeasureAllVisibleBoxes(shell));

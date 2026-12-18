@@ -95,7 +95,7 @@ async function refreshDrawer(forceRefresh = false) {
     drState.profileName = emb.profile?.name || '';
     updateHeaderUi();
 
-    const q = pid ? `?profile_id=${encodeURIComponent(pid)}` : '';
+    const q = pid ? `?view_scope=profile&profile_id=${encodeURIComponent(pid)}` : '?view_scope=overview';
     const pData = await drApi('GET', `/api/plugins/panels${q}`);
     drState.panels = pData.panels || [];
 
@@ -104,6 +104,7 @@ async function refreshDrawer(forceRefresh = false) {
       window.PrismDrawerHost.render(host, {
         panels: drState.panels,
         profileId: drState.profileId,
+        viewScope: pid ? 'profile' : 'overview',
         theme: drState.effectiveTheme,
         forceRefresh,
         onOpenWorkbench: openWorkbenchFromDrawer,

@@ -73,7 +73,7 @@
       width: 18px;
       height: 18px;
       border-radius: 6px;
-      background: linear-gradient(135deg, #4b7bff, #7c5cff);
+      background: linear-gradient(135deg, #2563eb, #7c3aed);
       color: #fff;
       display: inline-flex;
       align-items: center;
@@ -132,9 +132,15 @@
     }
     .item-ico {
       width: 16px;
-      text-align: center;
-      font-size: 13px;
+      height: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
       flex-shrink: 0;
+    }
+    .menu-item.danger .item-ico {
+      color: var(--danger);
     }
     .item-hint {
       font-size: 10.5px;
@@ -155,7 +161,7 @@
   <div class="menu-shell">
     <div class="menu-head">
       <div class="menu-brand">
-        <span class="brand-dot">◈</span>
+        <span class="brand-dot"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 20h18L12 2Z"/><path d="M12 2v18"/></svg></span>
         <span>PrismDock</span>
       </div>
       <span class="status-pill" id="trayStatusPill">待机</span>
@@ -163,24 +169,24 @@
     <div class="menu-div"></div>
 
     <button class="menu-item" onclick="sendTrayAction('show')">
-      <span class="item-left"><span class="item-ico">🏠</span><span>打开 PrismDock 工作台</span></span>
+      <span class="item-left"><span class="item-ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span>打开 PrismDock 工作台</span></span>
       <span class="item-hint">双击</span>
     </button>
 
     <button class="menu-item" onclick="sendTrayAction('release_bg')">
-      <span class="item-left"><span class="item-ico">⚡</span><span>立即释放后台内存</span></span>
+      <span class="item-left"><span class="item-ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg></span><span>立即释放后台内存</span></span>
       <span class="item-badge" id="trayBgBadge" style="display:none;">0</span>
     </button>
 
     <button class="menu-item" id="btnTrayLock" style="display:none;" onclick="sendTrayAction('lock')">
-      <span class="item-left"><span class="item-ico">🔒</span><span>锁定工作台 (PIN)</span></span>
+      <span class="item-left"><span class="item-ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span>锁定工作台 (PIN)</span></span>
       <span class="item-hint">隐私锁</span>
     </button>
 
     <div class="menu-div"></div>
 
     <button class="menu-item danger" onclick="sendTrayAction('exit')">
-      <span class="item-left"><span class="item-ico">⏻</span><span>彻底退出 PrismDock</span></span>
+      <span class="item-left"><span class="item-ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg></span><span>彻底退出 PrismDock</span></span>
     </button>
   </div>
 

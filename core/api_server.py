@@ -347,6 +347,7 @@ class LocalApiServer:
                 elif path == "/api/plugins/panels":
                     pid = query.get("profile_id", [None])[0]
                     app_filter = str(query.get("app_id", [""])[0] or "").strip().lower()
+                    view_scope = str(query.get("view_scope", [""])[0] or "").strip().lower()
                     raw_profile = server_ref.runtime.profiles.get_profile(pid) if pid else None
                     profile = server_ref.enrich_profile(raw_profile) if raw_profile else None
                     self._send_json(
@@ -355,6 +356,7 @@ class LocalApiServer:
                             "panels": server_ref.runtime.plugins.get_panels_for_profile(
                                 profile,
                                 app_filter=app_filter,
+                                view_scope=view_scope,
                             )
                         },
                     )
@@ -409,6 +411,78 @@ class LocalApiServer:
                             "profile": server_ref.enrich_profile(rt.profiles.get_profile(created["id"]) or created),
                             "cookie_import": cookie_res,
                         },
+                    )
+                    return
+
+                if path == "/api/profiles/batch":
+                    action = str(body.get("action") or "").strip().lower()
+                    raw_ids = body.get("profile_ids")
+                    if not isinstance(raw_ids, list) or not raw_ids:
+                        raise ValueError("请先勾选至少一个身份档案。")
+                    pids = [str(x).strip() for x in raw_ids if str(x).strip()]
+                    if action not in ("launch", "close", "assign_relay", "assign_tag", "remove_tag"):
+                        raise ValueError(f"不支持的批量操作：{action}")
+                    ok_ids: list[str] = []
+                    skipped: list[dict[str, str]] = []
+                    if action == "launch":
+                        for pid in pids:
+                            prof = rt.profiles.get_profile(pid)
+                            if not prof:
+                                continue
+                            if prof.get("engine_id") == "webview2-embedded":
+                                if server_ref.embedded_host is None:
+                                    skipped.append({"id": pid, "reason": "非桌面混合壳环境"})
+                                    continue
+                                res = server_ref.open_embedded_with_preflight(pid, preflight=bool(body.get("preflight", True)))
+                            else:
+                                res = server_ref.launch_profile_with_preflight(
+                                    pid,
+                                    preflight=bool(body.get("preflight", True)),
+                                    dock_right=bool(body.get("dock_right", True)),
+                                    sidebar_width=int(body.get("sidebar_width", 332)),
+                                )
+                            if res.get("blocked"):
+                                skipped.append({"id": pid, "reason": str(res.get("reason") or "被并发/插件规则拦截")})
+                            else:
+                                ok_ids.append(pid)
+                    elif action == "close":
+                        for pid in pids:
+                            closed = False
+                            if rt.sessions.is_running(pid):
+                                closed = bool(rt.sessions.close_profile(pid))
+                            if server_ref.embedded_host is not None and server_ref.embedded_host.is_running(pid):
+                                closed = bool(server_ref.embedded_host.close_profile(pid)) or closed
+                            if closed:
+                                ok_ids.append(pid)
+                    elif action == "assign_relay":
+                        relay_id = str(body.get("relay_id") or "").strip()
+                        custom_proxy = str(body.get("custom_proxy") or "").strip()
+                        for pid in pids:
+                            if not rt.profiles.get_profile(pid):
+                                continue
+                            rt.profiles.update_profile(
+                                pid,
+                                {"relay_id": relay_id, "custom_proxy": custom_proxy},
+                            )
+                            ok_ids.append(pid)
+                    elif action in ("assign_tag", "remove_tag"):
+                        tag = str(body.get("tag") or "").strip().lstrip("#")
+                        if not tag:
+                            raise ValueError("请输入标签名称。")
+                        for pid in pids:
+                            prof = rt.profiles.get_profile(pid)
+                            if not prof:
+                                continue
+                            cur_tags = [str(t).strip() for t in (prof.get("tags") or []) if str(t).strip()]
+                            if action == "assign_tag":
+                                next_tags = cur_tags if tag in cur_tags else [*cur_tags, tag]
+                            else:
+                                next_tags = [t for t in cur_tags if t != tag]
+                            rt.profiles.update_profile(pid, {"tags": next_tags})
+                            ok_ids.append(pid)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "action": action, "updated_count": len(ok_ids), "updated_ids": ok_ids, "skipped": skipped},
                     )
                     return
 
@@ -1180,6 +1254,8 @@ class LocalApiServer:
             raw["embedded_sidebar_open"] = True
         if "embedded_drawer_pinned" not in raw:
             raw["embedded_drawer_pinned"] = False
+        if not isinstance(raw.get("pinned_profile_ids"), list):
+            raw["pinned_profile_ids"] = []
         return raw
 
     def _graceful_exit_for_update(self) -> None:

@@ -94,12 +94,19 @@ async function testSettingsCustomProxy() {
   }
 }
 
+function setSettingsTab(tab) {
+  state.settingsTab = tab || 'general';
+  renderSettingsModal();
+}
+
 function renderSettingsModal() {
   const body = document.getElementById('settingsModalBody');
-  const eng = state.engines.find((e) => e.engine_id === 'fingerprint-chromium') || state.engines[0];
+  if (!body) return;
+  const eng = state.engines.find((e) => (e.engine_id || e.id) === 'fingerprint-chromium') || state.engines[0];
   const embRunning = (state.embedded.running_ids || []).length;
   const bgCount = Math.max(0, embRunning - (state.embedded.active_profile_id ? 1 : 0));
   const pinEnabled = Boolean(state.pinLock?.enabled);
+  const tab = state.settingsTab || 'general';
 
   let pinSubPanel = '';
   if (state.pinFormMode === 'set') {
@@ -162,7 +169,7 @@ function renderSettingsModal() {
     updateDetailHtml = `
       <div class="update-panel-detail">
         <div class="notice-bar err" style="margin:0;">✕ ${escapeHtml(u.error)}</div>
-        <div class="setting-desc">提示：若直连 GitHub 超时，可在上方「下载与在线更新网络通道」保持「自动」或指定一条可用代理出口后重试。</div>
+        <div class="setting-desc">提示：若直连 GitHub 超时，可在上方「全局下载网络通道」保持「自动」或指定一条可用代理出口后重试。</div>
       </div>
     `;
   } else if (u.state === 'up_to_date' && u.last_checked_at) {
@@ -294,233 +301,327 @@ function renderSettingsModal() {
       : []),
   ].join('');
 
+  const categories = [
+    { id: 'general', label: '常规', icon: '#i-settings', title: '常规外观与整机迁移' },
+    { id: 'performance', label: '性能与并发', icon: '#i-zap', title: '并发防风控与内存存储' },
+    { id: 'window', label: '窗口与内核', icon: '#i-window', title: '窗口托盘与防指纹浏览器内核' },
+    { id: 'security', label: '隐私与安全', icon: '#i-lock', title: 'PIN 隐私锁与加密存储' },
+    { id: 'network', label: '网络与更新', icon: '#i-download', title: '全局下载通道与在线升级', dot: Boolean(u.has_update) },
+    { id: 'about', label: '关于', icon: '#i-info', title: '关于 PrismDock' },
+  ];
+  const curCat = categories.find((c) => c.id === tab) || categories[0];
+
+  const stepDownSame = Math.max(1, Number(state.sameNetworkMax || 1) - 1);
+  const stepUpSame = Math.min(4, Number(state.sameNetworkMax || 1) + 1);
+  const stepDownGlobal = Math.max(1, Number(state.maxConcurrent || 2) - 1);
+  const stepUpGlobal = Math.min(12, Number(state.maxConcurrent || 2) + 1);
+
+  let mainContentHtml = '';
+  if (curCat.id === 'general') {
+    mainContentHtml = `
+      <div class="settings-group">
+        <div class="settings-group-title">外观与交互偏好</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">界面主题</div>
+            <div class="setting-desc">跟随 Windows 系统外观，或手动固定浅色 / 深色模式（原生标题栏与内置控件实时联动）。</div>
+          </div>
+          <div class="setting-ctrl">
+            <div class="seg-ctrl">
+              <button type="button" class="${state.themePref === 'light' ? 'active' : ''}" onclick="setThemePreference('light');renderSettingsModal()">浅色</button>
+              <button type="button" class="${state.themePref === 'dark' ? 'active' : ''}" onclick="setThemePreference('dark');renderSettingsModal()">深色</button>
+              <button type="button" class="${state.themePref === 'system' ? 'active' : ''}" onclick="setThemePreference('system');renderSettingsModal()">跟随系统</button>
+            </div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">打开内置浏览器时固定展开右侧插件抽屉</div>
+            <div class="setting-desc">开启后，进入内置单窗浏览器时右侧插件抽屉将自动固定展开（随时也可按 Alt+P 切换）。</div>
+          </div>
+          <div class="setting-ctrl">
+            <div class="switch ${state.embeddedDrawerPinned ? 'on' : ''}" onclick="updateSettingLive('embedded_drawer_pinned', ${!state.embeddedDrawerPinned})"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span>整机加密备份与换机恢复（.pdbackup）</span>
+          <span class="meta-tag ok">AES-256-GCM 端到端加密</span>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">一键打包或换机还原全部工作台数据</div>
+            <div class="setting-desc">使用主密码加密打包身份档案、标签、凭据、已安装插件及 Cookie（自动排除缓存体积与本机 PIN 锁）。</div>
+          </div>
+          <div class="setting-ctrl">
+            <button type="button" class="btn btn-sm" onclick="openBackupFolder()" title="打开 data/backups/">📂 备份目录</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="toggleBackupForm('export')">📦 导出备份</button>
+            <button type="button" class="btn btn-sm" onclick="toggleBackupForm('restore')">📥 导入恢复</button>
+          </div>
+        </div>
+        ${renderBackupSubPanel()}
+      </div>
+    `;
+  } else if (curCat.id === 'performance') {
+    mainContentHtml = `
+      <div class="settings-group">
+        <div class="settings-group-title">并发防风控与休眠保活</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">同出口 / 同网络最大并发数</div>
+            <div class="setting-desc">共用同一出口 IP（或未绑代理）的账号受此限制，防止同 IP 多开关联风控；不同独立出口互不冲突。</div>
+          </div>
+          <div class="setting-ctrl">
+            <div class="stepper">
+              <button type="button" ${state.sameNetworkMax <= 1 ? 'disabled' : ''} onclick="updateSettingLive('same_network_max_concurrent', ${stepDownSame})">−</button>
+              <span>${state.sameNetworkMax}</span>
+              <button type="button" ${state.sameNetworkMax >= 4 ? 'disabled' : ''} onclick="updateSettingLive('same_network_max_concurrent', ${stepUpSame})">+</button>
+            </div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">全局最大同时活跃会话数</div>
+            <div class="setting-desc">所有账号合计的同时运行上限，兼顾多号秒切与本机内存占用（推荐 2–4）。</div>
+          </div>
+          <div class="setting-ctrl">
+            <div class="stepper">
+              <button type="button" ${state.maxConcurrent <= 1 ? 'disabled' : ''} onclick="updateSettingLive('max_concurrent', ${stepDownGlobal})">−</button>
+              <span>${state.maxConcurrent}</span>
+              <button type="button" ${state.maxConcurrent >= 12 ? 'disabled' : ''} onclick="updateSettingLive('max_concurrent', ${stepUpGlobal})">+</button>
+            </div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">后台账号静默休眠（降低风控 &amp; 省内存）</div>
+            <div class="setting-desc">切走或返回管理台后，自动调用 WebView2 原生休眠暂停隐藏账号的心跳与定时器；切回时秒级恢复。</div>
+          </div>
+          <div class="setting-ctrl">
+            <div class="switch ${state.bgSuspendEnabled ? 'on' : ''}" onclick="updateSettingLive('bg_suspend_enabled', ${!state.bgSuspendEnabled})"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-title">内存与缓存维护</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">立即释放后台内存</div>
+            <div class="setting-desc">卸载所有非当前展示的后台内置容器（当前后台常驻 <strong>${bgCount}</strong> 个），登录态完整保留在磁盘。</div>
+          </div>
+          <div class="setting-ctrl">
+            <button type="button" class="btn btn-sm" onclick="releaseBackgroundMemory()" ${bgCount === 0 ? 'disabled' : ''}>⚡ 释放后台 (${bgCount})</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">一键全量安全瘦身缓存</div>
+            <div class="setting-desc">清理所有离线身份的可再生缓存（当前可释放约 <strong>${state.totalReclaimableMb} MB</strong>），100% 不碰 Cookie 与登录态。</div>
+          </div>
+          <div class="setting-ctrl">
+            <button type="button" class="btn btn-sm" onclick="pruneAllIdleCaches()">🧹 立即瘦身</button>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (curCat.id === 'window') {
+    mainContentHtml = `
+      <div class="settings-group">
+        <div class="settings-group-title">关闭窗口与系统托盘行为</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">点击窗口关闭按钮（×）时</div>
+            <div class="setting-desc">${escapeHtml(closeDesc)}</div>
+          </div>
+          <div class="setting-ctrl">
+            <div class="seg-ctrl">
+              <button type="button" class="${state.closeAction === 'tray' ? 'active' : ''}" onclick="updateSettingLive('close_action', 'tray')">系统托盘</button>
+              <button type="button" class="${state.closeAction === 'taskbar' ? 'active' : ''}" onclick="updateSettingLive('close_action', 'taskbar')">任务栏</button>
+              <button type="button" class="${state.closeAction === 'exit' ? 'active' : ''}" onclick="updateSettingLive('close_action', 'exit')">直接退出</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-group" id="settingsEngineSection">
+        <div class="settings-group-title">独立防指纹浏览器内核</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">
+              Chromium 防指纹内核状态
+              <span class="meta-tag ${eng?.available ? 'ok' : 'err'}">${eng?.available ? '已安装' : '未就绪'}</span>
+              <span class="meta-tag" id="engineChannelBadge" title="复用「网络与更新」中选择的下载通道">🌐 ${escapeHtml(activeChannelLabel)}</span>
+            </div>
+            <div class="setting-desc" style="font-family:var(--font-mono);font-size:11px;word-break:break-all;">${escapeHtml(eng?.executable_path || '未检测到 chrome.exe（仅使用内置单窗模式可不安装；如需独立防指纹浏览器可一键在线安装约 120 MB）')}</div>
+          </div>
+          <div class="setting-ctrl">
+            ${
+              ['resolving', 'downloading', 'extracting'].includes(state.engineInstaller?.state)
+                ? `<button type="button" class="btn btn-sm" disabled><span class="spinner spinner-sm"></span> ${state.engineInstaller.state === 'extracting' ? '解压中...' : '安装中...'}</button>`
+                : eng?.available
+                  ? `<button type="button" class="btn btn-sm" onclick="promptBindLocalEngine()">📂 更换路径</button>
+                     <button type="button" class="btn btn-danger btn-sm" onclick="closeAllSessions()">⏹ 关闭全部会话</button>`
+                  : `<button type="button" class="btn btn-sm" onclick="promptBindLocalEngine()">📂 绑定已有</button>
+                     <button type="button" class="btn btn-primary btn-sm" onclick="startEngineInstall()">⬇ 一键在线安装</button>`
+            }
+          </div>
+        </div>
+        ${renderEngineInstallerDetail()}
+      </div>
+    `;
+  } else if (curCat.id === 'security') {
+    mainContentHtml = `
+      <div class="settings-group">
+        <div class="settings-group-title">工作台访问保护</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">应用隐私锁（PIN 密码） ${pinEnabled ? '<span class="meta-tag ok">已开启</span>' : ''}</div>
+            <div class="setting-desc">设置 4–8 位本地数字密码（PBKDF2 加密哈希，零明文），离开电脑时一键锁屏保护多账号工作台。</div>
+          </div>
+          <div class="setting-ctrl">
+            ${
+              pinEnabled
+                ? `<button type="button" class="btn btn-sm" onclick="lockWorkspaceNow()">🔒 立即锁屏</button>
+                   <button type="button" class="btn btn-sm" onclick="state.pinFormMode='set';renderSettingsModal()">修改 PIN</button>
+                   <button type="button" class="btn btn-danger btn-sm" onclick="state.pinFormMode='disable';renderSettingsModal()">关闭</button>`
+                : `<button type="button" class="btn btn-sm btn-primary" onclick="state.pinFormMode='set';renderSettingsModal()">🔐 设置 PIN</button>`
+            }
+          </div>
+        </div>
+        ${pinSubPanel}
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-title">隔离与凭据安全说明</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Windows DPAPI 硬件绑定密库 + 独立沙箱目录</div>
+            <div class="setting-desc">所有身份的 Cookie、LocalStorage、IndexedDB 与自定义密钥严格隔离在各自 data/profiles/&lt;id&gt;/ 目录与 DPAPI 密库中；内置窗口禁止任意外部网页访问宿主本地 API（强制随机 X-Prism-Token 校验）。</div>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (curCat.id === 'network') {
+    mainContentHtml = `
+      <div class="settings-group" id="settingsDownloadNetworkSection">
+        <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span>下载与在线更新网络通道</span>
+          <span class="meta-tag">在线更新 · 内核安装 · 扩展下载共用</span>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">全局下载网络通道</div>
+            <div class="setting-desc">检查与下载 PrismDock 更新、安装浏览器内核以及拉取在线插件商店统一复用此出口；支持直连或自定义代理${hasPool ? '或代理池节点' : ''}。</div>
+          </div>
+          <div class="setting-ctrl">
+            <select id="updateProxySelect" style="max-width:250px;" onchange="updateSettingLive('update_proxy_id', this.value)">
+              ${updateProxyOptions}
+            </select>
+          </div>
+        </div>
+        ${renderDownloadChannelCustomRow()}
+      </div>
+
+      <div class="settings-group" id="settingsUpdateSection">
+        <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span>在线更新与开源版本</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;font-weight:500;">
+            <span class="meta-tag">v${escapeHtml(state.version || u.current_version || '1.4.0')}</span>
+            <span class="meta-tag">${escapeHtml(modeLabel)}</span>
+          </span>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">检查 GitHub 开源仓库新版本</div>
+            <div class="setting-desc">开源仓库：<code>github.com/${escapeHtml(u.repo || 'silestar/prism-dock')}</code> · 升级过程自动保留 <code>data/</code> 下所有身份数据。</div>
+          </div>
+          <div class="setting-ctrl">
+            <button type="button" class="btn btn-sm" onclick="openReleasePage()">🔗 Releases</button>
+            <button type="button" class="btn btn-primary btn-sm" ${isCheckingUpd || u.state === 'downloading' || u.state === 'applying' ? 'disabled' : ''} onclick="checkForUpdates(false)">
+              ${isCheckingUpd ? '<span class="spinner spinner-sm"></span> 检查中...' : '🔄 检查更新'}
+            </button>
+          </div>
+        </div>
+        ${updateDetailHtml}
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">启动时自动检查新版本</div>
+            <div class="setting-desc">应用启动后静默检测 GitHub Releases，若有新版本则在顶栏与设置按钮上显示提醒。</div>
+          </div>
+          <div class="setting-ctrl">
+            <div class="switch ${state.autoCheckUpdate ? 'on' : ''}" onclick="updateSettingLive('auto_check_update', ${!state.autoCheckUpdate})"></div>
+          </div>
+        </div>
+      </div>
+    `;
+  } else {
+    mainContentHtml = `
+      <div class="about-hero">
+        <div class="brand-icon" style="width:48px;height:48px;border-radius:12px;"><svg class="i lg"><use href="#i-prism"/></svg></div>
+        <div style="flex:1;min-width:0;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:var(--fs-lg);">PrismDock</strong>
+            <span class="meta-tag ok">v${escapeHtml(state.version || '1.4.0')}</span>
+            <span class="meta-tag">${escapeHtml(modeLabel)}</span>
+          </div>
+          <div style="font-size:var(--fs-sm);color:var(--text-2);margin-top:4px;">
+            开源、可插件化扩展的 Windows 混合双引擎多身份容器管理工作台
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm" onclick="openReleasePage()">GitHub 仓库 →</button>
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-title">核心架构与扩展生态</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">双引擎隔离底座</div>
+            <div class="setting-desc">结合内置多容器 Edge WebView2（秒切与静默休眠）与独立 C++ 防指纹 Chromium 引擎，兼顾轻量低内存与硬件级隔离。</div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">开放插件契约（Ed25519 签名市场）</div>
+            <div class="setting-desc">支持 App Provider、声明式概览卡片、Rail 导航挂载、独立抽屉面板与在线商店一键热更新。</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const navHtml = categories
+    .map(
+      (c) => `
+      <button type="button" class="settings-v2-tab ${curCat.id === c.id ? 'active' : ''}" onclick="setSettingsTab('${c.id}')">
+        <svg class="i"><use href="${c.icon}"/></svg>
+        <span>${c.label}</span>
+        ${c.dot ? '<span class="s-dot" title="有可用更新"></span>' : ''}
+      </button>
+    `
+    )
+    .join('');
+
   body.innerHTML = `
-    <div class="settings-group">
-      <div class="settings-group-title">并发防风控与后台保活</div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">同出口 / 同网络最大并发数</div>
-          <div class="setting-desc">共用同一出口 IP（或未绑代理）的账号受此限制，防止同 IP 多开关联风控；绑定了不同独立出口的账号互不冲突。</div>
-        </div>
-        <div class="setting-ctrl">
-          <select onchange="updateSettingLive('same_network_max_concurrent', parseInt(this.value, 10))">
-            <option value="1" ${state.sameNetworkMax === 1 ? 'selected' : ''}>仅当前 1 个（最稳妥）</option>
-            <option value="2" ${state.sameNetworkMax === 2 ? 'selected' : ''}>最多 2 个</option>
-            <option value="3" ${state.sameNetworkMax === 3 ? 'selected' : ''}>最多 3 个</option>
-          </select>
-        </div>
+    <nav class="settings-v2-nav">
+      <div class="settings-v2-brand">
+        <span>⚙ 系统设置</span>
+        <span class="ver-pill">v${escapeHtml(state.version || '1.4.0')}</span>
       </div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">全局最大同时活跃会话数</div>
-          <div class="setting-desc">所有不同独立出口账号合计的同时运行上限，兼顾多号秒切与本机内存占用。</div>
-        </div>
-        <div class="setting-ctrl">
-          <select onchange="updateSettingLive('max_concurrent', parseInt(this.value, 10))">
-            ${[1, 2, 3, 4, 6, 8]
-              .map((n) => `<option value="${n}" ${state.maxConcurrent === n ? 'selected' : ''}>最多 ${n} 个会话</option>`)
-              .join('')}
-          </select>
-        </div>
+      ${navHtml}
+    </nav>
+    <div class="settings-v2-main">
+      <header class="settings-v2-head">
+        <h3>${escapeHtml(curCat.title)}</h3>
+        <button type="button" class="icon-btn" onclick="closeModal('settingsModal')" title="关闭 (Esc)">
+          <svg class="i"><use href="#i-x"/></svg>
+        </button>
+      </header>
+      <div class="settings-v2-scroll">
+        ${mainContentHtml}
       </div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">后台账号静默休眠（降低风控 & 省内存）</div>
-          <div class="setting-desc">切走或返回管理台后，自动调用 WebView2 原生休眠暂停隐藏账号的后台心跳与定时器；切回时无感秒恢复。</div>
-        </div>
-        <div class="setting-ctrl">
-          <div class="switch ${state.bgSuspendEnabled ? 'on' : ''}" onclick="updateSettingLive('bg_suspend_enabled', ${!state.bgSuspendEnabled})"></div>
-        </div>
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">立即释放后台内存</div>
-          <div class="setting-desc">立即卸载所有非当前展示的后台内置容器（当前后台常驻 ${bgCount} 个），登录态与 Cookie 完整保留在磁盘。</div>
-        </div>
-        <div class="setting-ctrl">
-          <button class="btn btn-sm" onclick="releaseBackgroundMemory()" ${bgCount === 0 ? 'disabled' : ''}>⚡ 释放后台 (${bgCount})</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="settings-group">
-      <div class="settings-group-title">窗口、托盘与隐私安全</div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">点击关闭按钮（×）时</div>
-          <div class="setting-desc">${escapeHtml(closeDesc)}</div>
-        </div>
-        <div class="setting-ctrl">
-          <select onchange="updateSettingLive('close_action', this.value)">
-            <option value="tray" ${state.closeAction === 'tray' ? 'selected' : ''}>最小化到系统托盘</option>
-            <option value="taskbar" ${state.closeAction === 'taskbar' ? 'selected' : ''}>最小化到任务栏</option>
-            <option value="exit" ${state.closeAction === 'exit' ? 'selected' : ''}>直接关闭程序</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">打开内置浏览器时固定展开右侧插件抽屉</div>
-          <div class="setting-desc">开启后，进入内置单窗浏览器时右侧插件抽屉将自动固定展开（随时也可点顶部「插件抽屉」或按 Alt+P 收起/展开）。</div>
-        </div>
-        <div class="setting-ctrl">
-          <div class="switch ${state.embeddedDrawerPinned ? 'on' : ''}" onclick="updateSettingLive('embedded_drawer_pinned', ${!state.embeddedDrawerPinned})"></div>
-        </div>
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">界面主题</div>
-          <div class="setting-desc">跟随 Windows 系统外观，或手动固定浅色 / 深色模式（顶栏与悬浮卡片实时联动）。</div>
-        </div>
-        <div class="setting-ctrl">
-          <select onchange="setThemePreference(this.value)">
-            <option value="system" ${state.themePref === 'system' ? 'selected' : ''}>跟随系统</option>
-            <option value="light" ${state.themePref === 'light' ? 'selected' : ''}>浅色模式</option>
-            <option value="dark" ${state.themePref === 'dark' ? 'selected' : ''}>深色模式</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">应用隐私锁（PIN 密码） ${pinEnabled ? '<span class="meta-tag ok">已开启</span>' : ''}</div>
-          <div class="setting-desc">设置 4–8 位本地数字密码（PBKDF2 加密哈希，零明文），离开电脑时一键锁屏保护多账号工作台。</div>
-        </div>
-        <div class="setting-ctrl">
-          ${
-            pinEnabled
-              ? `<button class="btn btn-sm" onclick="lockWorkspaceNow()">🔒 立即锁屏</button>
-                 <button class="btn btn-sm" onclick="state.pinFormMode='set';renderSettingsModal()">修改 PIN</button>
-                 <button class="btn btn-danger btn-sm" onclick="state.pinFormMode='disable';renderSettingsModal()">关闭</button>`
-              : `<button class="btn btn-sm" onclick="state.pinFormMode='set';renderSettingsModal()">🔐 设置 PIN</button>`
-          }
-        </div>
-      </div>
-      ${pinSubPanel}
-    </div>
-
-    <div class="settings-group" id="settingsDownloadNetworkSection">
-      <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-        <span>下载与在线更新网络通道</span>
-        <span class="meta-tag">在线更新 · 内核安装 · 扩展下载共用</span>
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">全局下载网络通道</div>
-          <div class="setting-desc">
-            检查与下载 PrismDock 在线更新、一键在线安装独立防指纹浏览器内核以及在线插件市场统一复用此出口；支持直连、自定义代理${hasPool ? '或直接选择代理池节点' : '（安装「代理配置与巡检」插件后还可直接选用代理池节点）'}。
-          </div>
-        </div>
-        <div class="setting-ctrl">
-          <select id="updateProxySelect" style="max-width:250px;" onchange="updateSettingLive('update_proxy_id', this.value)">
-            ${updateProxyOptions}
-          </select>
-        </div>
-      </div>
-      ${renderDownloadChannelCustomRow()}
-    </div>
-
-    <div class="settings-group" id="settingsUpdateSection">
-      <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-        <span>在线更新与开源版本</span>
-        <span style="display:inline-flex;align-items:center;gap:6px;font-weight:500;">
-          <span class="meta-tag">v${escapeHtml(state.version || u.current_version || '1.0.0')}</span>
-          <span class="meta-tag">${escapeHtml(modeLabel)}</span>
-        </span>
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">检查 GitHub 开源仓库新版本</div>
-          <div class="setting-desc">
-            开源仓库：<code>github.com/${escapeHtml(u.repo || 'silestar/prism-dock')}</code> · 升级过程自动跳过 <code>data/</code> 与配置目录，账号与登录态 100% 保留。
-          </div>
-        </div>
-        <div class="setting-ctrl">
-          <button class="btn btn-sm" onclick="openReleasePage()" title="在浏览器打开 GitHub Releases 页面">🔗 Releases</button>
-          <button class="btn btn-primary btn-sm" ${isCheckingUpd || u.state === 'downloading' || u.state === 'applying' ? 'disabled' : ''} onclick="checkForUpdates(false)">
-            ${isCheckingUpd ? '<span class="spinner spinner-sm"></span> 检查中...' : '🔄 检查更新'}
-          </button>
-        </div>
-      </div>
-      ${updateDetailHtml}
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">启动时自动检查新版本</div>
-          <div class="setting-desc">应用启动后静默检测一次 GitHub Releases，不阻塞启动；若有新版本将在顶部显示提醒徽章。</div>
-        </div>
-        <div class="setting-ctrl">
-          <div class="switch ${state.autoCheckUpdate ? 'on' : ''}" onclick="updateSettingLive('auto_check_update', ${!state.autoCheckUpdate})"></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="settings-group">
-      <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-        <span>整机加密备份与换机恢复（.pdbackup）</span>
-        <span class="meta-tag ok">AES-256-GCM 端到端加密</span>
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">一键打包或换机还原全部工作台数据</div>
-          <div class="setting-desc">
-            使用自定义主密码加密打包身份档案、标签、代理池、DPAPI 凭据、已安装插件及登录 Cookie（自动排除缓存体积与本机 PIN 锁），支持两台电脑间安全迁移。
-          </div>
-        </div>
-        <div class="setting-ctrl">
-          <button class="btn btn-sm" onclick="openBackupFolder()" title="打开本地备份目录 data/backups/">📂 备份目录</button>
-          <button class="btn btn-primary btn-sm" onclick="toggleBackupForm('export')">📦 导出备份</button>
-          <button class="btn btn-sm" onclick="toggleBackupForm('restore')">📥 导入恢复</button>
-        </div>
-      </div>
-      ${renderBackupSubPanel()}
-    </div>
-
-    <div class="settings-group">
-      <div class="settings-group-title">本地存储与内核维护</div>
-
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">一键全量安全瘦身缓存</div>
-          <div class="setting-desc">清理所有离线身份的可再生缓存（当前可释放约 <strong>${state.totalReclaimableMb} MB</strong>），100% 不碰 Cookie 与登录态。</div>
-        </div>
-        <div class="setting-ctrl">
-          <button class="btn btn-sm" onclick="pruneAllIdleCaches()">🧹 立即瘦身</button>
-        </div>
-      </div>
-
-      <div class="setting-row" id="settingsEngineSection">
-        <div class="setting-info">
-          <div class="setting-title">
-            独立防指纹浏览器内核
-            <span class="meta-tag ${eng?.available ? 'ok' : 'err'}">${eng?.available ? '已安装' : '未就绪'}</span>
-            <span class="meta-tag" id="engineChannelBadge" title="复用上方「全局下载网络通道」">🌐 ${escapeHtml(activeChannelLabel)}</span>
-          </div>
-          <div class="setting-desc" style="font-family:var(--font-mono);font-size:10.8px;word-break:break-all;">${escapeHtml(eng?.executable_path || '未检测到 chrome.exe（仅使用内置单窗模式可不安装；如需独立防指纹浏览器可一键在线安装约 120 MB，复用上方下载网络通道）')}</div>
-        </div>
-        <div class="setting-ctrl">
-          ${
-            ['resolving', 'downloading', 'extracting'].includes(state.engineInstaller?.state)
-              ? `<button class="btn btn-sm" disabled><span class="spinner spinner-sm"></span> ${state.engineInstaller.state === 'extracting' ? '解压中...' : '安装中...'}</button>`
-              : eng?.available
-                ? `<button class="btn btn-sm" onclick="promptBindLocalEngine()" title="更换为本机已有的 chrome.exe">📂 更换路径</button>
-                   <button class="btn btn-danger btn-sm" onclick="closeAllSessions()">⏹ 关闭全部会话</button>`
-                : `<button class="btn btn-sm" onclick="promptBindLocalEngine()" title="如果本机已有 fingerprint-chromium，可直接指定路径">📂 绑定已有</button>
-                   <button class="btn btn-primary btn-sm" onclick="startEngineInstall()">⬇ 一键在线安装</button>`
-          }
-        </div>
-      </div>
-      ${renderEngineInstallerDetail()}
     </div>
   `;
 }
@@ -738,6 +839,7 @@ function ensureUpdaterPolling() {
 }
 
 async function openSettingsToUpdater() {
+  state.settingsTab = 'network';
   await openModal('settingsModal');
   requestAnimationFrame(() => {
     document.getElementById('settingsUpdateSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -745,6 +847,7 @@ async function openSettingsToUpdater() {
 }
 
 async function openSettingsToEngine() {
+  state.settingsTab = 'window';
   await openModal('settingsModal');
   requestAnimationFrame(() => {
     document.getElementById('settingsEngineSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1194,9 +1297,12 @@ async function onBackupFileSelected() {
   const file = inp?.files?.[0];
   if (!file) return;
   try {
+    state.backupRestorePwdCache =
+      document.getElementById('bkpRestorePwd')?.value || state.backupRestorePwdCache || '';
     state.backupRestoreB64 = await readFileAsBase64(file);
     state.backupRestoreName = file.name;
     state.backupInspectResult = null;
+    renderSettingsModal();
   } catch (err) {
     toast(err.message);
   }

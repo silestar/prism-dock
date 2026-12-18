@@ -61,6 +61,7 @@ SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
 SWP_NOOWNERZORDER = 0x0200
 HWND_TOP = 0
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWCP_ROUND = 2
 
@@ -76,6 +77,25 @@ def enable_high_dpi() -> None:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception:
             pass
+
+
+def apply_win11_dark_titlebar(hwnd: int, dark: bool) -> None:
+    """Sync native Windows 10/11 titlebar color with PrismDock's active theme."""
+    if sys.platform != "win32" or not hwnd:
+        return
+    try:
+        val = ctypes.c_int(1 if dark else 0)
+        for attr in (DWMWA_USE_IMMERSIVE_DARK_MODE, 19):
+            res = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd),
+                ctypes.c_uint(attr),
+                ctypes.byref(val),
+                ctypes.sizeof(val),
+            )
+            if res == 0:
+                break
+    except Exception:
+        pass
 
 
 def apply_win11_rounded_corners(hwnd: int) -> None:
