@@ -84,3 +84,6 @@ desktop.ini
 !.vscode/settings.json
 *.swp
 *.swo
+
+# test temp dirs created in the repo root
+/tmp*/
