@@ -237,8 +237,14 @@ code {
   width: 100vw;
   display: grid;
   grid-template-rows: 44px 1fr auto 26px;
+  /* P0-1: pin every region to its own row so a hidden log drawer never shifts the statusbar */
+  grid-template-areas: "top" "main" "log" "status";
   overflow: hidden;
 }
+.app-frame > .title-strip { grid-area: top; }
+.app-frame > .app-shell { grid-area: main; }
+.app-frame > .log-drawer { grid-area: log; }
+.app-frame > .statusbar { grid-area: status; }
 
 .title-strip {
   height: 44px;
@@ -941,6 +947,8 @@ body.embedded-split .sidebar {
 }
 
 .app-pill {
+  white-space: nowrap;
+  flex: none;
   font-size: 9.5px;
   font-family: var(--font-mono);
   padding: 1px 5px;
@@ -1019,7 +1027,18 @@ body.embedded-split .sidebar {
   min-width: 0;
   flex: 1;
 }
+.ws-name {
+  font-size: var(--fs-md);
+  font-weight: 700;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ws-addr-pill {
+  flex: 1 1 160px;
+  min-width: 0;
   height: 28px;
   padding: 0 10px;
   border-radius: 8px;
@@ -1049,6 +1068,25 @@ body.embedded-split .sidebar {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+.ws-more-btn {
+  display: none;
+}
+.btn-disabled-wrap {
+  display: inline-flex;
+  cursor: not-allowed;
+}
+.btn-disabled-wrap > .btn {
+  pointer-events: none;
+}
+/* P0-2: below 1200px secondary header actions collapse into the "more" menu */
+@media (max-width: 1199px) {
+  .ws-secondary {
+    display: none;
+  }
+  .ws-more-btn {
+    display: inline-flex;
+  }
 }
 
 /* Buttons */

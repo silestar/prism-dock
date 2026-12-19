@@ -397,6 +397,29 @@ function getProfileRelayLabel(p) {
   return '本机直连';
 }
 
+function isFpKernelReady() {
+  const fp = state.engines.find((e) => (e.engine_id || e.id) === 'fingerprint-chromium');
+  return Boolean(fp && fp.available);
+}
+
+const FP_KERNEL_MISSING_TIP = '需先安装防指纹内核';
+
+function fpLaunchButtonsHtml(p, size, launchLabel) {
+  // P0-3: external fingerprint-chromium identities can't launch until the kernel is installed
+  const id = escapeHtml(p.id);
+  if (isFpKernelReady()) {
+    return `<button type="button" class="btn btn-primary ${size}" onclick="launchProfile('${id}')">
+        <svg class="i"><use href="#i-play"/></svg><span>${launchLabel}</span>
+      </button>`;
+  }
+  return `<button type="button" class="btn btn-primary ${size}" onclick="openSettingsToEngine()">
+        <svg class="i"><use href="#i-download"/></svg><span>安装防指纹内核</span>
+      </button>
+      <span class="btn-disabled-wrap" title="${FP_KERNEL_MISSING_TIP}">
+        <button type="button" class="btn ${size}" disabled>${launchLabel}</button>
+      </span>`;
+}
+
 function getEngineLabel(engineId) {
   return engineId === 'webview2-embedded' ? '内置单窗' : '独立浏览器';
 }
@@ -911,7 +934,7 @@ function renderSidebarRow(p, shortcutIndex) {
               : p.running
                 ? `<button type="button" class="btn btn-xs btn-green" onclick="focusProfile('${escapeHtml(p.id)}')">置顶</button>
                    <button type="button" class="btn btn-xs btn-danger" onclick="closeProfile('${escapeHtml(p.id)}')">关闭</button>`
-                : `<button type="button" class="btn btn-xs btn-primary" onclick="launchProfile('${escapeHtml(p.id)}')">启动</button>`
+                : fpLaunchButtonsHtml(p, 'btn-xs', '启动')
           }
           <button type="button" class="btn btn-xs" onclick="openProfileModal('${escapeHtml(p.id)}')">配置</button>
         </div>
@@ -1355,7 +1378,9 @@ function renderOverviewWorkspace() {
               <button type="button" class="btn btn-xs btn-green" onclick="event.stopPropagation(); focusProfile('${escapeHtml(p.id)}')">置顶</button>
               <button type="button" class="btn btn-xs btn-danger" onclick="event.stopPropagation(); closeProfile('${escapeHtml(p.id)}')">关闭</button>
             `
-          : `<button type="button" class="btn btn-xs btn-primary" onclick="event.stopPropagation(); launchProfile('${escapeHtml(p.id)}')">启动窗口</button>`;
+          : isFpKernelReady()
+            ? `<button type="button" class="btn btn-xs btn-primary" onclick="event.stopPropagation(); launchProfile('${escapeHtml(p.id)}')">启动窗口</button>`
+            : `<button type="button" class="btn btn-xs btn-primary" onclick="event.stopPropagation(); openSettingsToEngine()" title="${FP_KERNEL_MISSING_TIP}">安装防指纹内核</button>`;
 
       return `
         <div
@@ -1579,7 +1604,7 @@ function renderWorkspace() {
       <div class="id-av" style="width:28px;height:28px;border-radius:7px;font-size:11px;background:${avBg}">
         ${escapeHtml(avTxt)}
       </div>
-      <strong style="font-size:var(--fs-md);white-space:nowrap;">${escapeHtml(p.name)}</strong>
+      <strong class="ws-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</strong>
       <span class="ws-addr-pill" title="${escapeHtml(targetUrl)}">
         <svg class="i" style="width:12px;height:12px;opacity:.7;"><use href="#i-globe"/></svg>
         <span>${escapeHtml(targetUrl)}</span>
@@ -1600,13 +1625,16 @@ function renderWorkspace() {
                 <button type="button" class="btn btn-green btn-sm" onclick="focusProfile('${escapeHtml(p.id)}')">🎯 置顶贴齐</button>
                 <button type="button" class="btn btn-danger btn-sm" onclick="closeProfile('${escapeHtml(p.id)}')">⏹ 关闭</button>
               `
-            : `<button type="button" class="btn btn-primary btn-sm" onclick="launchProfile('${escapeHtml(p.id)}')">🚀 启动浏览器</button>`
+            : fpLaunchButtonsHtml(p, 'btn-sm', '启动浏览器')
       }
-      <button type="button" class="btn btn-sm" onclick="duplicateProfile('${escapeHtml(p.id)}')" title="以此档案为模板复制创建新身份">
+      <button type="button" class="btn btn-sm ws-secondary" onclick="duplicateProfile('${escapeHtml(p.id)}')" title="以此档案为模板复制创建新身份">
         <svg class="i"><use href="#i-copy"/></svg><span>复制</span>
       </button>
-      <button type="button" class="btn btn-sm" onclick="openProfileModal('${escapeHtml(p.id)}')" title="编辑身份档案 (F2)">
+      <button type="button" class="btn btn-sm ws-secondary" onclick="openProfileModal('${escapeHtml(p.id)}')" title="编辑身份档案 (F2)">
         <svg class="i"><use href="#i-edit"/></svg><span>编辑</span>
+      </button>
+      <button type="button" class="icon-btn ws-more-btn" onclick="openProfileContextMenu(event, '${escapeHtml(p.id)}')" title="更多操作">
+        <svg class="i"><use href="#i-more"/></svg>
       </button>
       <button type="button" class="icon-btn" onclick="togglePluginDrawer()" title="展开/收起右侧面板 (Alt+P)">
         <svg class="i"><use href="#i-panel"/></svg>
@@ -1643,9 +1671,7 @@ function renderWorkspace() {
               ? `<button type="button" class="btn btn-primary btn-lg" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">
                   <svg class="i"><use href="#i-play"/></svg><span>启动会话并进入网页</span>
                 </button>`
-              : `<button type="button" class="btn btn-primary btn-lg" onclick="launchProfile('${escapeHtml(p.id)}')">
-                  <svg class="i"><use href="#i-play"/></svg><span>启动独立防指纹浏览器</span>
-                </button>`
+              : fpLaunchButtonsHtml(p, 'btn-lg', '启动独立防指纹浏览器')
           }
           <button type="button" class="btn btn-lg" onclick="openProfileModal('${escapeHtml(p.id)}')">编辑配置</button>
         </div>
@@ -1957,6 +1983,7 @@ function openProfileContextMenu(ev, profileId) {
   if (!p || !menu) return;
   const isEmb = p.engine_id === 'webview2-embedded';
   const pinned = state.pinnedProfileIds.includes(p.id);
+  const needsKernel = !isEmb && !p.running && !isFpKernelReady();
 
   menu.innerHTML = `
     <button type="button" class="ctx-item" onclick="dismissContextMenus(); ${
@@ -1964,10 +1991,12 @@ function openProfileContextMenu(ev, profileId) {
         ? `openEmbeddedProfile('${escapeHtml(p.id)}')`
         : p.running
           ? `focusProfile('${escapeHtml(p.id)}')`
-          : `launchProfile('${escapeHtml(p.id)}')`
-    }">
-      <span class="ctx-item-left"><svg class="i"><use href="#i-play"/></svg><span>${
-        p.running ? (isEmb ? '切入内置窗口' : '置顶贴齐窗口') : '启动会话'
+          : needsKernel
+            ? 'openSettingsToEngine()'
+            : `launchProfile('${escapeHtml(p.id)}')`
+    }"${needsKernel ? ` title="${FP_KERNEL_MISSING_TIP}"` : ''}>
+      <span class="ctx-item-left"><svg class="i"><use href="#i-${needsKernel ? 'download' : 'play'}"/></svg><span>${
+        p.running ? (isEmb ? '切入内置窗口' : '置顶贴齐窗口') : needsKernel ? '安装防指纹内核' : '启动会话'
       }</span></span>
       <kbd>Enter</kbd>
     </button>
@@ -2074,6 +2103,12 @@ async function closeEmbeddedProfile(id) {
 }
 
 async function launchProfile(id) {
+  const target = state.profiles.find((x) => x.id === id);
+  if (target && target.engine_id !== 'webview2-embedded' && !target.running && !isFpKernelReady()) {
+    toast(`${FP_KERNEL_MISSING_TIP}，已为你打开安装引导`, true);
+    openSettingsToEngine();
+    return;
+  }
   try {
     toast('正在执行启动前节点测活与启动...');
     const res = await api(`/api/profiles/${encodeURIComponent(id)}/launch`, {
