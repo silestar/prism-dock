@@ -172,11 +172,11 @@ function buildStoreCatalogCardsHtml() {
       if (!c.compatible) {
         actionBtn = `<span class="meta-tag err">需 PrismDock ≥ v${escapeHtml(c.min_prismdock_version)}</span>`;
       } else if (c.has_update) {
-        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 更新中...' : `⬆ 更新到 v${escapeHtml(c.version)}`}</button>`;
+        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 更新中...' : `<svg class="i"><use href="#i-download"/></svg>更新到 v${escapeHtml(c.version)}`}</button>`;
       } else if (c.installed) {
         actionBtn = `<span class="meta-tag ok">✓ 已安装最新 (v${escapeHtml(c.installed_version)})</span>`;
       } else {
-        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : '⬇ 一键安装'}</button>`;
+        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : '<svg class="i"><use href="#i-download"/></svg>一键安装'}</button>`;
       }
       const badgeChip =
         c.kind === 'app' && c.badge
@@ -235,7 +235,7 @@ function renderPluginModal() {
     <div class="plugin-modal-tabs">
       <button class="plugin-modal-tab ${tab === 'installed' ? 'active' : ''}" onclick="setPluginModalTab('installed')">
         已安装 (${state.plugins.length})
-        ${updatesList.length ? `<span class="meta-tag ok" style="margin-left:4px;">⬆ ${updatesList.length} 可更新</span>` : ''}
+        ${updatesList.length ? `<span class="meta-tag ok" style="margin-left:4px;">${updatesList.length} 可更新</span>` : ''}
       </button>
       <button class="plugin-modal-tab ${tab === 'store' ? 'active' : ''}" onclick="setPluginModalTab('store')">
         在线市场与更新
@@ -389,7 +389,7 @@ function renderPluginModal() {
         </div>
         <div style="display:flex;justify-content:flex-end;">
           <button class="btn btn-primary btn-sm" ${busyUrl ? 'disabled' : ''} onclick="promptInstallPluginFromUrl()">
-            ${busyUrl ? '<span class="spinner spinner-sm"></span> 下载并安装中...' : '⬇ 下载并热安装'}
+            ${busyUrl ? '<span class="spinner spinner-sm"></span> 下载并安装中...' : '<svg class="i"><use href="#i-download"/></svg>下载并热安装'}
           </button>
         </div>
       </div>
@@ -438,7 +438,7 @@ function renderPluginModal() {
               ${p.home_url ? `<span class="meta-tag">${escapeHtml(p.home_url)}</span>` : ''}
               ${(p.cookie_domains || []).length ? `<span class="meta-tag">cookie: ${escapeHtml(p.cookie_domains.join(', '))}</span>` : ''}
               ${(p.permissions || []).map((pm) => `<span class="meta-tag" title="${escapeHtml(describePermission(pm))}">权限: ${escapeHtml(pm)}</span>`).join('')}
-              ${upd ? `<button class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(p.id)}')">${busy ? '更新中...' : `⬆ 在线更新到 v${escapeHtml(upd.version)}`}</button>` : ''}
+              ${upd ? `<button class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(p.id)}')">${busy ? '更新中...' : `<svg class="i"><use href="#i-download"/></svg>在线更新到 v${escapeHtml(upd.version)}`}</button>` : ''}
               ${p.enabled && p.loaded && p.ui_entry ? `<button class="btn btn-xs btn-primary" onclick="closeModal('pluginModal').then(()=>openPluginWorkbench('${escapeHtml(p.id)}'))"><svg class="i"><use href="#i-play"/></svg>打开工作台</button>` : ''}
               ${p.can_uninstall ? `<button class="btn btn-xs btn-danger" onclick="uninstallUserPlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')"><svg class="i"><use href="#i-trash"/></svg>卸载</button>` : ''}
             </div>

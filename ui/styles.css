@@ -185,7 +185,7 @@ body {
   height: 18px;
 }
 /* Leading icon inside plain (non-flex) text containers: keep a small gap and baseline */
-:is(span, strong, label, div):not(.btn):not(.icon-btn) > svg.i:first-child:not(:only-child) {
+:is(span, strong, label, div):not(.btn):not(.icon-btn) > svg.i:first-child {
   margin-right: 4px;
   vertical-align: -2px;
 }
@@ -1017,6 +1017,10 @@ body.embedded-split .sidebar {
 .meta-tag.err {
   background: var(--red-soft);
   color: var(--red);
+}
+.meta-tag.warn {
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .badge-count {

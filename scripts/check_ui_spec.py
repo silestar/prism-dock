@@ -18,7 +18,7 @@ UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
 FONT_RE = re.compile(r"font-size:\s*([0-9.]+)px")
 KEYCAP_SELECTOR_RE = re.compile(r"kbd")
-EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u23E9-\u23FA\u26A1\u2699\u2795]")
+EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u23E9-\u23FA\u26A1\u2699\u2795\u2B06\u2B07]")
 # Lines where emoji are allowed by the spec (feedback text, plugin-declared icons, comments)
 EMOJI_ALLOWED_RE = re.compile(r"toast\(|drToast\(|appendLog\(|ui_icon|drawer_icon|^\s*(\*|//)")
 EMOJI_UI_CONTEXT_RE = re.compile(r"<button|class=\"btn|<span|<strong|<label|<div|label:")

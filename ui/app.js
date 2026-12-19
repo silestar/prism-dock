@@ -867,8 +867,8 @@ function renderHeaderStatus() {
   if (topUpBtn) {
     topUpBtn.style.display = hasAppUpdate ? 'inline-flex' : 'none';
     topUpBtn.textContent = hasAppUpdate
-      ? `⬆ v${state.updater.latest_version}`
-      : '⬆ 新版本';
+      ? `新版本 v${state.updater.latest_version}`
+      : '新版本';
   }
   const settingsDot = document.getElementById('settingsUpdateBadge');
   if (settingsDot) {

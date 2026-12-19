@@ -240,7 +240,7 @@ function renderSettingsModal() {
       const hasPortable = Boolean(u.all_assets?.portable);
       const altBtn =
         u.install_mode === 'source' && hasSetup && hasPortable
-          ? `<button class="btn btn-sm" onclick="startUpdateDownload('setup')">⬇ 下载安装版 EXE</button>`
+          ? `<button class="btn btn-sm" onclick="startUpdateDownload('setup')"><svg class="i"><use href="#i-download"/></svg>下载安装版 EXE</button>`
           : '';
       progressAndActions = `
         <div class="update-actions-row">
@@ -255,7 +255,7 @@ function renderSettingsModal() {
             ${altBtn}
             ${
               hasAsset
-                ? `<button class="btn btn-primary btn-sm" onclick="startUpdateDownload()">⬇ 立即下载更新</button>`
+                ? `<button class="btn btn-primary btn-sm" onclick="startUpdateDownload()"><svg class="i"><use href="#i-download"/></svg>立即下载更新</button>`
                 : `<button class="btn btn-primary btn-sm" onclick="openReleasePage()"><svg class="i"><use href="#i-arrow"/></svg>前往 GitHub 下载</button>`
             }
           </div>
@@ -452,7 +452,7 @@ function renderSettingsModal() {
           <div class="setting-info">
             <div class="setting-title">
               Chromium 防指纹内核状态
-              <span class="meta-tag ${eng?.available ? 'ok' : 'err'}">${eng?.available ? '已安装' : '未就绪'}</span>
+              <span class="meta-tag ${eng?.available ? 'ok' : 'warn'}">${eng?.available ? '已安装' : '未安装'}</span>
               <span class="meta-tag" id="engineChannelBadge" title="复用「网络与更新」中选择的下载通道">${escapeHtml(activeChannelLabel)}</span>
             </div>
             <div class="setting-desc" style="font-family:var(--font-mono);font-size:var(--fs-xs);word-break:break-all;">${escapeHtml(eng?.executable_path || '未检测到 chrome.exe（仅使用内置单窗模式可不安装；如需独立防指纹浏览器可一键在线安装约 120 MB）')}</div>
@@ -465,7 +465,7 @@ function renderSettingsModal() {
                   ? `<button type="button" class="btn btn-sm" onclick="promptBindLocalEngine()"><svg class="i"><use href="#i-database"/></svg>更换路径</button>
                      <button type="button" class="btn btn-danger btn-sm" onclick="closeAllSessions()"><svg class="i"><use href="#i-stop"/></svg>关闭全部会话</button>`
                   : `<button type="button" class="btn btn-sm" onclick="promptBindLocalEngine()"><svg class="i"><use href="#i-database"/></svg>绑定已有</button>
-                     <button type="button" class="btn btn-primary btn-sm" onclick="startEngineInstall()">⬇ 一键在线安装</button>`
+                     <button type="button" class="btn btn-primary btn-sm" onclick="startEngineInstall()"><svg class="i"><use href="#i-download"/></svg>一键在线安装</button>`
             }
           </div>
         </div>
