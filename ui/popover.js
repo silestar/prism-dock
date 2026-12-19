@@ -121,6 +121,44 @@ function renderSwitcherPopover(data) {
   }
   syncEl.textContent = '点击即可秒切 · Alt+S 呼出';
   relayEl.textContent = 'Esc 关闭';
+  requestAnimationFrame(fitSwitcherHeight);
+}
+
+// Show about five identities, scroll the rest; fewer than five → shrink to fit.
+const SWITCHER_VISIBLE_ITEMS = 5;
+async function fitSwitcherHeight() {
+  const card = document.getElementById('popCard');
+  const list = document.querySelector('.pop-switch-list');
+  if (!card) return;
+  if (list) {
+    const items = list.querySelectorAll('.pop-sw-item');
+    if (items.length > SWITCHER_VISIBLE_ITEMS) {
+      const cut = items[SWITCHER_VISIBLE_ITEMS];
+      // show five full rows plus a sliver of the sixth so it's obvious the list scrolls
+      list.style.maxHeight = `${cut.offsetTop - list.offsetTop + 14}px`;
+    } else {
+      list.style.maxHeight = 'none';
+    }
+  }
+  const style = getComputedStyle(card);
+  const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  const gap = parseFloat(style.rowGap || style.gap) || 0;
+  const kids = [...card.children].filter((el) => el.offsetParent !== null);
+  let h = padY + gap * Math.max(0, kids.length - 1) + 2;
+  for (const el of kids) {
+    if (el.id === 'popMeters' && list) {
+      // the list may be squeezed by the current window; use its natural (capped) height
+      const cap = parseFloat(list.style.maxHeight) || Infinity;
+      h += Math.min(list.scrollHeight, cap);
+    } else {
+      h += el.id === 'popMeters' ? el.scrollHeight : el.offsetHeight;
+    }
+  }
+  h = Math.ceil(h);
+  if (Math.abs(h - window.innerHeight) < 2) return;
+  try {
+    await popApi('POST', '/api/embedded/popover/fit', { height: h });
+  } catch {}
 }
 
 async function switchToProfile(profileId) {

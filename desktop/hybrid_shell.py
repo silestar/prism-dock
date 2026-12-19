@@ -436,6 +436,25 @@ class HybridDesktopShell:
 
         return self._run_on_ui(_apply) or {"ok": False, "visible": False}
 
+    def resize_popover(self, height: int) -> dict[str, Any]:
+        """Fit the open popover to its content height (CSS px), keeping its position."""
+        def _apply() -> dict[str, Any]:
+            pf = self._popover_form
+            if pf is None or pf.IsDisposed or not self._popover_visible:
+                return {"ok": False, "visible": False}
+            try:
+                scale = float(self._form.DeviceDpi) / 96.0
+            except Exception:
+                scale = 1.0
+            css_h = max(120, min(520, int(height)))
+            pop_h = int(round(css_h * scale))
+            work = self._net["Screen"].FromControl(self._form).WorkingArea
+            py = min(int(pf.Top), max(work.Top + 8, work.Bottom - pop_h - 8))
+            show_window_no_activate(int(pf.Handle.ToInt64()), int(pf.Left), py, int(pf.Width), pop_h)
+            return {"ok": True, "visible": True, "height": css_h}
+
+        return self._run_on_ui(_apply) or {"ok": False, "visible": False}
+
     def release_background(self) -> dict[str, Any]:
         """Unload all hidden/non-active embedded WebView2 containers while keeping active session intact."""
         def _release() -> dict[str, Any]:
@@ -729,7 +748,7 @@ class HybridDesktopShell:
 
         if mode == "switcher":
             pop_w = int(round(332 * scale))
-            est_h = max(140, min(430, int(explicit_height or 280)))
+            est_h = max(140, min(520, int(explicit_height or 280)))
         else:
             pop_w = int(round(344 * scale))
             est_h = (

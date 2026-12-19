@@ -691,6 +691,15 @@ class LocalApiServer:
                     self._send_json(HTTPStatus.OK, res)
                     return
 
+                if path == "/api/embedded/popover/fit":
+                    host = server_ref.embedded_host
+                    if host is not None and hasattr(host, "resize_popover"):
+                        res = host.resize_popover(int(body.get("height", 0) or 0))
+                    else:
+                        res = {"ok": False, "visible": False}
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
                 if path == "/api/embedded/popover":
                     show = bool(body.get("show", False))
                     mode = str(body.get("mode") or "quota").strip().lower()
