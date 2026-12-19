@@ -56,6 +56,7 @@
       <symbol id="i-cookie" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5Z"/><path d="M8.5 8.5h.01M16 15.5h.01M12 12h.01M11 17h.01M7 14h.01"/></symbol>
       <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/></symbol>
       <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
       <symbol id="i-focus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 12h4M17 12h4M12 3v4M12 17v4"/></symbol>
     </defs>
   </svg>
@@ -88,10 +89,10 @@
           <span id="engineStatusText">内核检测中...</span>
         </button>
         <button type="button" class="btn btn-xs update-pill" id="btnPluginUpdateBadge" style="display:none;" onclick="openPluginCenterToUpdates()" title="发现已安装插件有新版本，点击一键在线热更新">
-          🧩 插件可更新
+          插件可更新
         </button>
         <button type="button" class="btn btn-xs update-pill" id="btnUpdateBadge" style="display:none;" onclick="openSettingsToUpdater()" title="发现 PrismDock 新版本，点击查看更新日志并在线升级">
-          ⬆ 新版本
+          新版本
         </button>
         <button type="button" class="icon-btn" id="btnLockPin" style="display:none;" onclick="lockWorkspaceNow()" title="立即锁定工作台 (PIN 隐私锁)">
           <svg class="i"><use href="#i-lock"/></svg>
@@ -285,7 +286,7 @@
   <div class="modal-backdrop" id="profileModal" data-dismiss="manual" onclick="closeBackdrop(event, 'profileModal')">
     <div class="modal">
       <div class="modal-header">
-        <span id="profileModalTitle">➕ 新建身份档案</span>
+        <span id="profileModalTitle"><svg class="i"><use href="#i-plus"/></svg>新建身份档案</span>
         <button type="button" class="icon-btn" onclick="closeModal('profileModal')" title="关闭 (Esc)">✕</button>
       </div>
       <div class="modal-body" id="profileModalBody"></div>
@@ -296,7 +297,7 @@
   <div class="modal-backdrop" id="pluginModal" data-dismiss="manual" onclick="closeBackdrop(event, 'pluginModal')">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <span>🧩 插件扩展中心（App-Scoped 契约）</span>
+        <span><svg class="i"><use href="#i-puzzle"/></svg>插件扩展中心（App-Scoped 契约）</span>
         <button type="button" class="icon-btn" onclick="closeModal('pluginModal')" title="关闭 (Esc)">✕</button>
       </div>
       <div class="modal-body" id="pluginModalBody"></div>
@@ -314,7 +315,7 @@
   <div class="modal-backdrop" id="pluginWorkbenchModal" data-dismiss="manual" onclick="closeBackdrop(event, 'pluginWorkbenchModal')">
     <div class="modal modal-plugin-xl">
       <div class="modal-header">
-        <span id="pluginWorkbenchTitle">🧩 插件工作台</span>
+        <span id="pluginWorkbenchTitle"><svg class="i"><use href="#i-puzzle"/></svg>插件工作台</span>
         <div style="display:flex;align-items:center;gap:6px;">
           <button type="button" class="btn btn-xs" onclick="reloadPluginWorkbench()" title="刷新插件界面">↻ 刷新</button>
           <button type="button" class="icon-btn" onclick="closeModal('pluginWorkbenchModal')" title="关闭 (Esc)">✕</button>
@@ -342,7 +343,7 @@
         onkeydown="if(event.key==='Enter') unlockWorkspacePin()"
       />
       <div class="pin-error" id="pinUnlockError"></div>
-      <button type="button" class="btn btn-primary" style="width:100%;justify-content:center;padding:8px 14px;" onclick="unlockWorkspacePin()">🔓 解锁进入工作台</button>
+      <button type="button" class="btn btn-primary" style="width:100%;justify-content:center;padding:8px 14px;" onclick="unlockWorkspacePin()"><svg class="i"><use href="#i-lock"/></svg>解锁进入工作台</button>
     </div>
   </div>
 

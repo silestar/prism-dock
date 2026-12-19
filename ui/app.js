@@ -102,13 +102,49 @@ function avatarColor(str) {
 }
 
 function avatarLetters(name) {
+  // P1-5: one glyph for CJK names (two don't fit a 28-34px tile); up to two initials for Latin names
   const clean = String(name || 'PD').trim();
   if (!clean) return 'PD';
+  const first = Array.from(clean)[0];
+  if (/[^\x00-\x7F]/.test(first)) return first;
   const ascii = clean.match(/[A-Za-z0-9]+/g);
   if (ascii && ascii.length >= 2) {
     return (ascii[0][0] + ascii[1][0]).toUpperCase();
   }
   return clean.slice(0, 2).toUpperCase();
+}
+
+function profileAvatarColor(p) {
+  // P1-5: color per identity (not per app) so two similar names stay distinguishable
+  return avatarColor(p?.id || p?.name);
+}
+
+function formatRelativeTime(iso) {
+  if (!iso) return '';
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  const sec = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (sec < 60) return '刚刚';
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min} 分钟前`;
+  const hr = Math.round(min / 60);
+  if (hr < 24) return `${hr} 小时前`;
+  const day = Math.round(hr / 24);
+  if (day < 30) return `${day} 天前`;
+  return new Date(t).toLocaleDateString();
+}
+
+function profileSubtitleHtml(p) {
+  // P1-2: "<email or exit> · <last used>". The time never truncates; the left part does.
+  // Direct connections without an email show only the time. Running rows skip the time
+  // (the green 运行中 pill already says it).
+  const hasRelay = Boolean(p.custom_proxy || p.relay_id);
+  const main = p.email || (hasRelay ? getProfileRelayLabel(p) : '');
+  const used = p.running ? '' : formatRelativeTime(p.last_launched_at) || '未使用过';
+  const parts = [];
+  if (main) parts.push(`<span class="id-sub-main">${escapeHtml(main)}</span>`);
+  if (used) parts.push(`<span class="id-sub-time">${main ? '· ' : ''}${escapeHtml(used)}</span>`);
+  return parts.join('');
 }
 
 // ---------------- Theme Engine ----------------
@@ -307,6 +343,7 @@ function closeBackdrop(ev, id) {
 
 function dismissContextMenus() {
   document.getElementById('profileCtxMenu')?.classList.remove('open');
+  document.querySelectorAll('.ctx-target').forEach((el) => el.classList.remove('ctx-target'));
 }
 
 // ---------------- Presentation & Data Helpers ----------------
@@ -356,14 +393,11 @@ function usedToneClass(usedPct) {
 function appPill(appId, opts = {}) {
   const key = String(appId || '').trim().toLowerCase();
   if (!key) {
-    if (opts.forEmbedded) {
-      const host = shortHostFromUrl(opts.homeUrl);
-      return `<span class="app-pill app-web" title="${escapeHtml(opts.homeUrl || '通用网站容器')}">🌐 ${escapeHtml(host || '通用网站')}</span>`;
-    }
-    return '<span class="app-pill app-global">通用</span>';
+    // P1-3: only identities bound to a concrete app plugin get an app pill
+    return '';
   }
   if (key === 'global') {
-    return '<span class="app-pill app-global">通用</span>';
+    return '';
   }
   const meta = getAppMeta(key);
   if (meta) {
@@ -395,6 +429,32 @@ function getProfileRelayLabel(p) {
   if (p.relay_plugin_missing) return '⚠ 代理插件缺失';
   if (p.relay_id) return p.relay_id;
   return '本机直连';
+}
+
+function isFpKernelReady() {
+  const fp = state.engines.find((e) => (e.engine_id || e.id) === 'fingerprint-chromium');
+  return Boolean(fp && fp.available);
+}
+
+const FP_KERNEL_MISSING_TIP = '需先安装防指纹内核';
+
+function fpLaunchButtonsHtml(p, size, launchLabel, opts = {}) {
+  // P0-3: external fingerprint-chromium identities can't launch until the kernel is installed.
+  // opts.compact: short labels for the workspace header; the full wording goes into the tooltip.
+  const id = escapeHtml(p.id);
+  const fullLaunch = opts.fullLabel || launchLabel;
+  if (isFpKernelReady()) {
+    return `<button type="button" class="btn btn-primary ${size}" onclick="launchProfile('${id}')" title="${fullLaunch}">
+        <svg class="i"><use href="#i-play"/></svg><span>${launchLabel}</span>
+      </button>`;
+  }
+  const installLabel = opts.compact ? '安装内核' : '安装防指纹内核';
+  return `<button type="button" class="btn btn-primary ${size}" onclick="openSettingsToEngine()" title="${FP_KERNEL_MISSING_TIP}，点击打开安装引导">
+        <svg class="i"><use href="#i-download"/></svg><span>${installLabel}</span>
+      </button>
+      <span class="btn-disabled-wrap" title="${FP_KERNEL_MISSING_TIP}">
+        <button type="button" class="btn ${size}" disabled>${launchLabel}</button>
+      </span>`;
 }
 
 function getEngineLabel(engineId) {
@@ -466,7 +526,7 @@ function renderCardSlotHtml(p) {
     return `
       <div class="ov-missing-box" onclick="event.stopPropagation()">
         <div>未安装应用插件「<b>${escapeHtml(p.app_id)}</b>」</div>
-        <div style="color:var(--text-3);font-size:11px;">已有配置与本地沙箱完整保留，仍可用通用模式打开。</div>
+        <div style="color:var(--text-3);font-size:var(--fs-xs);">已有配置与本地沙箱完整保留，仍可用通用模式打开。</div>
       </div>
     `;
   }
@@ -739,12 +799,12 @@ function renderHeaderStatus() {
 
   if (pill && pillTxt) {
     if (fp && fp.available) {
-      pill.classList.remove('err');
+      pill.classList.remove('warn');
       pill.title = `已绑定独立防指纹浏览器 (${fp.source || '已就绪'})`;
       pillTxt.textContent = '防指纹内核就绪';
       pill.onclick = () => openSettingsToEngine();
     } else {
-      pill.classList.add('err');
+      pill.classList.add('warn');
       pill.title = '未检测到防指纹浏览器，点击前往设置一键安装（内置单窗仍可正常使用）';
       pillTxt.textContent = '防指纹内核未安装';
       pill.onclick = () => openSettingsToEngine();
@@ -804,7 +864,7 @@ function renderHeaderStatus() {
   const topPluginUpBtn = document.getElementById('btnPluginUpdateBadge');
   if (topPluginUpBtn) {
     topPluginUpBtn.style.display = pluginUpdates > 0 ? 'inline-flex' : 'none';
-    topPluginUpBtn.textContent = `🧩 ${pluginUpdates} 个插件可更新`;
+    topPluginUpBtn.textContent = `${pluginUpdates} 个插件可更新`;
   }
 
   const hasAppUpdate = Boolean(state.updater?.has_update);
@@ -812,8 +872,8 @@ function renderHeaderStatus() {
   if (topUpBtn) {
     topUpBtn.style.display = hasAppUpdate ? 'inline-flex' : 'none';
     topUpBtn.textContent = hasAppUpdate
-      ? `⬆ v${state.updater.latest_version}`
-      : '⬆ 新版本';
+      ? `新版本 v${state.updater.latest_version}`
+      : '新版本';
   }
   const settingsDot = document.getElementById('settingsUpdateBadge');
   if (settingsDot) {
@@ -876,14 +936,14 @@ function renderSidebarRow(p, shortcutIndex) {
   const sel = p.id === state.selectedProfileId;
   const pinned = state.pinnedProfileIds.includes(p.id);
   const needsAttn = profileNeedsAttention(p);
-  const avBg = avatarColor(p.app_id || p.name);
+  const avBg = profileAvatarColor(p);
   const avTxt = avatarLetters(p.name);
   const stCls = p.running ? 'on' : needsAttn ? 'warn' : '';
 
   const netLabel = getProfileRelayLabel(p);
   const badge = getProfileBadges(p)[0] || null;
   const rightStatus = p.running
-    ? `<span class="id-pill run">${p.embedded_running ? '内置' : '运行'}</span>`
+    ? `<span class="id-pill run">运行中</span>`
     : badge
       ? `<span class="id-pill ${badge.tone === 'danger' ? 'danger' : 'warn'}">${escapeHtml(badge.text)}</span>`
       : needsAttn
@@ -891,29 +951,24 @@ function renderSidebarRow(p, shortcutIndex) {
         : '';
   const kbdHtml =
     shortcutIndex >= 1 && shortcutIndex <= 9
-      ? `<span class="id-kbd">^${shortcutIndex}</span>`
+      ? `<span class="id-kbd" title="Ctrl+${shortcutIndex} 切换">Ctrl+${shortcutIndex}</span>`
       : '';
 
   const detailHtml = sel
     ? `
       <div class="id-row-detail" onclick="event.stopPropagation()">
         <div class="id-detail-meta">
-          <span>${p.app_id ? escapeHtml(p.app_id.toUpperCase()) : '通用网页'} · ${escapeHtml(netLabel)}</span>
-          <span>${Number(p.storage?.reclaimable_mb || 0).toFixed(1)} MB</span>
+          <span>${p.app_id ? `${escapeHtml(p.app_id.toUpperCase())} · ` : ''}${escapeHtml(netLabel)}</span>
+          ${Number(p.storage?.reclaimable_mb || 0) > 0 ? `<span>${Number(p.storage.reclaimable_mb).toFixed(1)} MB</span>` : ''}
         </div>
         <div class="id-detail-actions">
-          ${
-            p.engine_id === 'webview2-embedded'
-              ? p.embedded_running
-                ? `<button type="button" class="btn btn-xs btn-primary" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">切入窗口</button>
-                   <button type="button" class="btn btn-xs btn-danger" onclick="closeEmbeddedProfile('${escapeHtml(p.id)}')">关闭</button>`
-                : `<button type="button" class="btn btn-xs btn-primary" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">启动会话</button>`
-              : p.running
-                ? `<button type="button" class="btn btn-xs btn-green" onclick="focusProfile('${escapeHtml(p.id)}')">置顶</button>
-                   <button type="button" class="btn btn-xs btn-danger" onclick="closeProfile('${escapeHtml(p.id)}')">关闭</button>`
-                : `<button type="button" class="btn btn-xs btn-primary" onclick="launchProfile('${escapeHtml(p.id)}')">启动</button>`
-          }
-          <button type="button" class="btn btn-xs" onclick="openProfileModal('${escapeHtml(p.id)}')">配置</button>
+          <!-- P1-1: launch / switch / close live in the workspace (header + launch card); the row only edits -->
+          <button type="button" class="btn btn-xs" onclick="openProfileModal('${escapeHtml(p.id)}')">
+            <svg class="i"><use href="#i-edit"/></svg><span>编辑</span>
+          </button>
+          <button type="button" class="btn btn-xs" onclick="openProfileContextMenu(event, '${escapeHtml(p.id)}')" title="更多操作">
+            <svg class="i"><use href="#i-more"/></svg><span>更多</span>
+          </button>
         </div>
       </div>
     `
@@ -936,7 +991,7 @@ function renderSidebarRow(p, shortcutIndex) {
             <span class="id-name">${escapeHtml(p.name)}</span>
             ${pinned ? '<span class="id-pin-mark" title="已置顶">★</span>' : ''}
           </div>
-          <div class="id-sub">${escapeHtml(p.email || netLabel)}</div>
+          <div class="id-sub">${profileSubtitleHtml(p)}</div>
         </div>
         <div class="id-right">
           ${rightStatus}
@@ -961,17 +1016,40 @@ function renderSidebar() {
       })),
       { id: 'GLOBAL', label: '通用网页' },
     ];
-    filterRow.innerHTML = chips
+    // P2: one filter system. Status/app chips and tag chips both live here; the
+    // overview no longer has its own tag bar (card tags still toggle the same filter).
+    const tagCounts = new Map();
+    for (const p of state.profiles) {
+      for (const rawTag of p.tags || []) {
+        const t = String(rawTag || '').trim();
+        if (t) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+      }
+    }
+    const tagChips = [...tagCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
       .map(
-        (c) => `
+        ([t, cnt]) => `
+          <button
+            type="button"
+            class="chip chip-tag ${state.tagFilter === t ? 'active' : ''}"
+            onclick="setTagFilter('${escapeHtml(t)}')"
+            title="按标签筛选（再次点击取消）"
+          >#${escapeHtml(t)} <span class="chip-cnt">${cnt}</span></button>
+        `
+      )
+      .join('');
+    filterRow.innerHTML =
+      chips
+        .map(
+          (c) => `
           <button
             type="button"
             class="chip ${state.appFilter === c.id ? 'active' : ''}"
             onclick="setAppFilter('${escapeHtml(c.id)}')"
           >${escapeHtml(c.label)}</button>
         `
-      )
-      .join('');
+        )
+        .join('') + (tagChips ? `<span class="filter-sep"></span>${tagChips}` : '');
   }
 
   // Attention banner
@@ -1125,7 +1203,7 @@ function promptBatchTag() {
       if (t && !allTags.includes(t)) allTags.push(t);
     }
   }
-  document.getElementById('batchPromptTitle').textContent = `🏷 批量设置分组标签（已选 ${n} 个）`;
+  document.getElementById('batchPromptTitle').textContent = `批量设置分组标签（已选 ${n} 个）`;
   document.getElementById('batchPromptBody').innerHTML = `
     <div class="form-field">
       <label>标签名称（输入新标签或点击下方现有标签快速填入）</label>
@@ -1172,7 +1250,7 @@ function promptBatchRelay() {
         `<option value="${escapeHtml(nd.id)}">${escapeHtml(nd.name)} (${escapeHtml(nd.url)})</option>`
     ),
   ].join('');
-  document.getElementById('batchPromptTitle').textContent = `🌐 批量更换代理出口（已选 ${n} 个）`;
+  document.getElementById('batchPromptTitle').textContent = `批量更换代理出口（已选 ${n} 个）`;
   document.getElementById('batchPromptBody').innerHTML = `
     <div class="form-field">
       <label>选择代理池节点</label>
@@ -1241,10 +1319,10 @@ function renderOverviewWorkspace() {
 
   topbar.innerHTML = `
     <div class="ws-left">
-      <div class="active-identity-row1" style="font-size:var(--fs-md);font-weight:700;">
-        <svg class="i" style="color:var(--accent);"><use href="#i-grid"/></svg>
-        <span>${escapeHtml(scopeLabel)}</span>
-        <span class="meta-tag">${filtered.length} / ${state.profiles.length}</span>
+      <div class="active-identity-row1 ws-title">
+        <svg class="i" style="color:var(--accent);flex:none;"><use href="#i-grid"/></svg>
+        <span class="ws-title-text" title="${escapeHtml(scopeLabel)}">${escapeHtml(scopeLabel)}</span>
+        <span class="meta-tag" style="flex:none;">${filtered.length} / ${state.profiles.length}</span>
       </div>
       <span class="ws-meta-inline">卡片左上角勾选可批量启动、停止、改标签或换代理</span>
     </div>
@@ -1256,7 +1334,7 @@ function renderOverviewWorkspace() {
         <option value="size_desc" ${state.overviewSort === 'size_desc' ? 'selected' : ''}>缓存占用由高到低</option>
         <option value="name_asc" ${state.overviewSort === 'name_asc' ? 'selected' : ''}>名称 A-Z</option>
       </select>
-      <button type="button" class="btn btn-sm" onclick="refreshBootstrap(false)">
+      <button type="button" class="btn btn-sm ws-refresh-btn" onclick="refreshBootstrap(false)" title="刷新">
         <svg class="i"><use href="#i-refresh"/></svg><span>刷新</span>
       </button>
     </div>
@@ -1270,39 +1348,20 @@ function renderOverviewWorkspace() {
         <p style="max-width:440px;color:var(--text-2);font-size:var(--fs-sm);line-height:1.65;">
           点击上方 <b>+ 新建身份</b> 即可创建全隔离多账号容器；也可在左侧「插件」中心一键安装网站适配或效率增强插件。
         </p>
-        <button type="button" class="btn btn-primary btn-lg" onclick="openProfileModal()">➕ 新建第一个隔离身份</button>
+        <button type="button" class="btn btn-primary btn-lg" onclick="openProfileModal()"><svg class="i"><use href="#i-plus"/></svg>新建第一个隔离身份</button>
       </div>
     `;
     renderBatchBar();
     return;
   }
 
-  const tagBarHtml =
-    allTags.length > 0
-      ? `
-      <div class="overview-tag-bar">
-        <span class="overview-tag-label">🏷 标签筛选：</span>
-        <button type="button" class="ov-tag-chip ${state.tagFilter === 'ALL' ? 'active' : ''}" onclick="setTagFilter('ALL')">
-          全部 <span class="ov-tag-cnt">${state.profiles.length}</span>
-        </button>
-        ${allTags
-          .map(
-            ([t, cnt]) => `
-            <button type="button" class="ov-tag-chip ${state.tagFilter === t ? 'active' : ''}" onclick="setTagFilter('${escapeHtml(t)}')">
-              #${escapeHtml(t)} <span class="ov-tag-cnt">${cnt}</span>
-            </button>
-          `
-          )
-          .join('')}
-      </div>
-    `
-      : '';
+  const tagBarHtml = ''; // P2: tag filtering moved into the sidebar filter row
 
   if (filtered.length === 0) {
     body.innerHTML = `
       ${tagBarHtml}
       <div class="empty-state" style="padding:48px 20px;">
-        <div style="font-size:26px;">🔍</div>
+        <div><svg class="i" style="width:26px;height:26px;opacity:.5;"><use href="#i-search"/></svg></div>
         <div style="font-size:var(--fs-md);font-weight:600;">当前筛选条件下暂无匹配身份</div>
         <button type="button" class="btn btn-sm" onclick="resetOverviewFilters()">重置所有筛选</button>
       </div>
@@ -1317,7 +1376,7 @@ function renderOverviewWorkspace() {
       const checked = state.selectedBatchIds.has(p.id);
       const pinned = state.pinnedProfileIds.includes(p.id);
       const needsAttn = profileNeedsAttention(p);
-      const avBg = avatarColor(p.app_id || p.name);
+      const avBg = profileAvatarColor(p);
       const avTxt = avatarLetters(p.name);
       const mb = Number(p.storage?.reclaimable_mb || 0).toFixed(1);
       const relayText = getProfileRelayLabel(p);
@@ -1355,11 +1414,14 @@ function renderOverviewWorkspace() {
               <button type="button" class="btn btn-xs btn-green" onclick="event.stopPropagation(); focusProfile('${escapeHtml(p.id)}')">置顶</button>
               <button type="button" class="btn btn-xs btn-danger" onclick="event.stopPropagation(); closeProfile('${escapeHtml(p.id)}')">关闭</button>
             `
-          : `<button type="button" class="btn btn-xs btn-primary" onclick="event.stopPropagation(); launchProfile('${escapeHtml(p.id)}')">启动窗口</button>`;
+          : isFpKernelReady()
+            ? `<button type="button" class="btn btn-xs btn-primary" onclick="event.stopPropagation(); launchProfile('${escapeHtml(p.id)}')">启动窗口</button>`
+            : `<button type="button" class="btn btn-xs btn-primary" onclick="event.stopPropagation(); openSettingsToEngine()" title="${FP_KERNEL_MISSING_TIP}">安装防指纹内核</button>`;
 
       return `
         <div
           class="ov-card ${p.running ? 'is-running' : ''} ${checked ? 'checked' : ''}"
+          data-profile-id="${escapeHtml(p.id)}"
           onclick="selectProfile('${escapeHtml(p.id)}')"
           oncontextmenu="openProfileContextMenu(event, '${escapeHtml(p.id)}')"
         >
@@ -1373,16 +1435,16 @@ function renderOverviewWorkspace() {
               >
                 <svg class="i" style="width:12px;height:12px;"><use href="#i-check"/></svg>
               </button>
-              <div class="id-av" style="width:30px;height:30px;border-radius:8px;font-size:11.5px;background:${avBg}">
+              <div class="id-av" style="width:30px;height:30px;border-radius:8px;font-size:var(--fs-xs);background:${avBg}">
                 ${escapeHtml(avTxt)}
                 <span class="id-st ${p.running ? 'on' : needsAttn ? 'warn' : ''}"></span>
               </div>
               <div style="min-width:0;">
-                <div class="ov-card-name">${escapeHtml(p.name)} ${pinned ? '<span style="color:var(--accent-text);font-size:11px;">★</span>' : ''}</div>
+                <div class="ov-card-name">${escapeHtml(p.name)} ${pinned ? '<span style="color:var(--accent-text);font-size:var(--fs-xs);">★</span>' : ''}</div>
                 <div class="ov-card-sub">${escapeHtml(p.email || relayText)}</div>
               </div>
             </div>
-            <span class="ov-card-size">${mb} MB</span>
+            ${Number(mb) > 0 ? `<span class="ov-card-size">${mb} MB</span>` : ''}
           </div>
 
           <div class="ov-card-meta">
@@ -1397,8 +1459,10 @@ function renderOverviewWorkspace() {
           <div class="ov-card-foot">
             <div class="ov-card-foot-left">${actionHtml}</div>
             <div class="ov-card-foot-right">
-              <button type="button" class="btn btn-xs" onclick="event.stopPropagation(); openProfileModal('${escapeHtml(p.id)}')">编辑</button>
-              <button type="button" class="btn btn-xs" onclick="event.stopPropagation(); selectProfile('${escapeHtml(p.id)}')">详情 →</button>
+              <!-- P1-10: click the card for details; edit / copy / delete live in the More menu -->
+              <button type="button" class="icon-btn" onclick="openProfileContextMenu(event, '${escapeHtml(p.id)}')" title="更多操作">
+                <svg class="i"><use href="#i-more"/></svg>
+              </button>
             </div>
           </div>
         </div>
@@ -1456,7 +1520,7 @@ function renderPluginDetailSections(p) {
     .map((sec) => {
       let rightMeta = '';
       if (sec.workbench_plugin_id) {
-        rightMeta = `<button type="button" style="font-size:11px;color:var(--accent-text);" onclick="openPluginWorkbench('${escapeHtml(sec.workbench_plugin_id)}')">${escapeHtml(sec.workbench_label || '管理 →')}</button>`;
+        rightMeta = `<button type="button" style="font-size:var(--fs-xs);color:var(--accent-text);" onclick="openPluginWorkbench('${escapeHtml(sec.workbench_plugin_id)}')">${escapeHtml(sec.workbench_label || '管理 →')}</button>`;
       } else if (sec.captured_at) {
         rightMeta = `<span>同步于 ${escapeHtml(formatLocalReset(sec.captured_at, 'datetime'))}</span>`;
       } else if (sec.badge || sec.right_badge) {
@@ -1498,7 +1562,7 @@ function renderPluginDetailSections(p) {
                 <div class="quota-bar-track" style="height:7px;">
                   <div class="quota-bar-fill ${tone}" style="width:${pct}%"></div>
                 </div>
-                ${exactLine ? `<div class="stat-val" style="font-size:11.6px;">${escapeHtml(exactLine)}</div>` : ''}
+                ${exactLine ? `<div class="stat-val" style="font-size:var(--fs-xs);">${escapeHtml(exactLine)}</div>` : ''}
                 ${subLine ? `<div class="stat-sub">${escapeHtml(subLine)}</div>` : ''}
               </div>
             `;
@@ -1568,7 +1632,7 @@ function renderWorkspace() {
   const topbar = document.getElementById('workspaceTopbar');
   const body = document.getElementById('workspaceBody');
   const isEmb = p.engine_id === 'webview2-embedded';
-  const avBg = avatarColor(p.app_id || p.name);
+  const avBg = profileAvatarColor(p);
   const avTxt = avatarLetters(p.name);
   const targetUrl =
     p.app_plugin?.home_url || p.home_url || (p.start_urls && p.start_urls[0]) || '通用隔离浏览器会话';
@@ -1576,10 +1640,10 @@ function renderWorkspace() {
 
   topbar.innerHTML = `
     <div class="ws-left">
-      <div class="id-av" style="width:28px;height:28px;border-radius:7px;font-size:11px;background:${avBg}">
+      <div class="id-av" style="width:28px;height:28px;border-radius:7px;font-size:var(--fs-xs);background:${avBg}">
         ${escapeHtml(avTxt)}
       </div>
-      <strong style="font-size:var(--fs-md);white-space:nowrap;">${escapeHtml(p.name)}</strong>
+      <strong class="ws-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</strong>
       <span class="ws-addr-pill" title="${escapeHtml(targetUrl)}">
         <svg class="i" style="width:12px;height:12px;opacity:.7;"><use href="#i-globe"/></svg>
         <span>${escapeHtml(targetUrl)}</span>
@@ -1591,22 +1655,35 @@ function renderWorkspace() {
         isEmb
           ? p.embedded_running
             ? `
-                <button type="button" class="btn btn-primary btn-sm" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">⚡ 切入内置窗口</button>
-                <button type="button" class="btn btn-danger btn-sm" onclick="closeEmbeddedProfile('${escapeHtml(p.id)}')">关闭</button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')" title="切入内置窗口">
+                  <svg class="i"><use href="#i-zap"/></svg><span>切入</span>
+                </button>
+                <button type="button" class="btn btn-danger btn-sm" onclick="closeEmbeddedProfile('${escapeHtml(p.id)}')" title="关闭内置会话">
+                  <svg class="i"><use href="#i-stop"/></svg><span>关闭</span>
+                </button>
               `
-            : `<button type="button" class="btn btn-primary btn-sm" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">▶ 启动并进入网页</button>`
+            : `<button type="button" class="btn btn-primary btn-sm" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')" title="启动会话并进入网页">
+                <svg class="i"><use href="#i-play"/></svg><span>启动</span>
+              </button>`
           : p.running
             ? `
-                <button type="button" class="btn btn-green btn-sm" onclick="focusProfile('${escapeHtml(p.id)}')">🎯 置顶贴齐</button>
-                <button type="button" class="btn btn-danger btn-sm" onclick="closeProfile('${escapeHtml(p.id)}')">⏹ 关闭</button>
+                <button type="button" class="btn btn-green btn-sm" onclick="focusProfile('${escapeHtml(p.id)}')" title="置顶并右半屏贴齐">
+                  <svg class="i"><use href="#i-focus"/></svg><span>置顶</span>
+                </button>
+                <button type="button" class="btn btn-danger btn-sm" onclick="closeProfile('${escapeHtml(p.id)}')" title="关闭浏览器进程">
+                  <svg class="i"><use href="#i-stop"/></svg><span>关闭</span>
+                </button>
               `
-            : `<button type="button" class="btn btn-primary btn-sm" onclick="launchProfile('${escapeHtml(p.id)}')">🚀 启动浏览器</button>`
+            : fpLaunchButtonsHtml(p, 'btn-sm', '启动', { compact: true, fullLabel: '启动独立防指纹浏览器' })
       }
-      <button type="button" class="btn btn-sm" onclick="duplicateProfile('${escapeHtml(p.id)}')" title="以此档案为模板复制创建新身份">
+      <button type="button" class="btn btn-sm ws-secondary" onclick="duplicateProfile('${escapeHtml(p.id)}')" title="以此档案为模板复制创建新身份">
         <svg class="i"><use href="#i-copy"/></svg><span>复制</span>
       </button>
-      <button type="button" class="btn btn-sm" onclick="openProfileModal('${escapeHtml(p.id)}')" title="编辑身份档案 (F2)">
+      <button type="button" class="btn btn-sm ws-secondary" onclick="openProfileModal('${escapeHtml(p.id)}')" title="编辑身份档案 (F2)">
         <svg class="i"><use href="#i-edit"/></svg><span>编辑</span>
+      </button>
+      <button type="button" class="icon-btn ws-more-btn" onclick="openProfileContextMenu(event, '${escapeHtml(p.id)}')" title="更多操作">
+        <svg class="i"><use href="#i-more"/></svg>
       </button>
       <button type="button" class="icon-btn" onclick="togglePluginDrawer()" title="展开/收起右侧面板 (Alt+P)">
         <svg class="i"><use href="#i-panel"/></svg>
@@ -1618,7 +1695,7 @@ function renderWorkspace() {
     ? `
       <div class="notice-bar warn" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <span>⚠ 未安装应用插件「<b>${escapeHtml(p.app_id)}</b>」，但您的登录态、隔离目录与代理配置完整保留，仍可通用模式正常访问。</span>
-        <button type="button" class="btn btn-xs btn-primary" onclick="openPluginCenterToStore('${escapeHtml(p.app_id)}')">📦 去在线商店安装</button>
+        <button type="button" class="btn btn-xs btn-primary" onclick="openPluginCenterToStore('${escapeHtml(p.app_id)}')"><svg class="i"><use href="#i-download"/></svg>去在线商店安装</button>
       </div>
     `
     : '';
@@ -1643,9 +1720,7 @@ function renderWorkspace() {
               ? `<button type="button" class="btn btn-primary btn-lg" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">
                   <svg class="i"><use href="#i-play"/></svg><span>启动会话并进入网页</span>
                 </button>`
-              : `<button type="button" class="btn btn-primary btn-lg" onclick="launchProfile('${escapeHtml(p.id)}')">
-                  <svg class="i"><use href="#i-play"/></svg><span>启动独立防指纹浏览器</span>
-                </button>`
+              : fpLaunchButtonsHtml(p, 'btn-lg', '启动独立防指纹浏览器')
           }
           <button type="button" class="btn btn-lg" onclick="openProfileModal('${escapeHtml(p.id)}')">编辑配置</button>
         </div>
@@ -1658,7 +1733,7 @@ function renderWorkspace() {
         <div class="launch-title">${escapeHtml(p.name)} · 内置容器运行中</div>
         <div class="launch-sub">独立 WebView2 Cookie 与指纹容器已激活 · 支持秒切与静默休眠</div>
         <div class="launch-cta-row">
-          <button type="button" class="btn btn-primary btn-lg" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">⚡ 切入实时内置窗口</button>
+          <button type="button" class="btn btn-primary btn-lg" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-zap"/></svg>切入实时内置窗口</button>
           <button type="button" class="btn btn-lg" onclick="refreshPanels(true)">↻ 同步插件状态</button>
           <button type="button" class="btn btn-danger btn-lg" onclick="closeEmbeddedProfile('${escapeHtml(p.id)}')">关闭会话</button>
         </div>
@@ -1675,9 +1750,9 @@ function renderWorkspace() {
         <div class="launch-title">${escapeHtml(p.name)} · 独立浏览器运行中</div>
         <div class="launch-sub">已通过独立 C++ 防指纹 Chromium 进程隔离运行（启动页：${escapeHtml(startUrlsList.join(', '))}）</div>
         <div class="launch-cta-row">
-          <button type="button" class="btn btn-green btn-lg" onclick="focusProfile('${escapeHtml(p.id)}')">🎯 置顶并右半屏贴齐</button>
+          <button type="button" class="btn btn-green btn-lg" onclick="focusProfile('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-focus"/></svg>置顶并右半屏贴齐</button>
           <button type="button" class="btn btn-lg" onclick="openProfileModal('${escapeHtml(p.id)}')">编辑配置</button>
-          <button type="button" class="btn btn-danger btn-lg" onclick="closeProfile('${escapeHtml(p.id)}')">⏹ 关闭浏览器进程</button>
+          <button type="button" class="btn btn-danger btn-lg" onclick="closeProfile('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-stop"/></svg>关闭浏览器进程</button>
         </div>
       </div>
     `;
@@ -1693,7 +1768,9 @@ function renderWorkspace() {
     <div class="section-card">
       <div class="section-title">
         <span>隔离容器与存储状态</span>
-        <span class="meta-tag">${escapeHtml(p.id)}</span>
+        <span class="id-info-hint" title="身份 ID：${escapeHtml(p.id)}（点击复制）" onclick="navigator.clipboard?.writeText('${escapeHtml(p.id)}').then(() => toast('已复制身份 ID'))">
+          <svg class="i"><use href="#i-info"/></svg>
+        </span>
       </div>
       <div class="info-grid">
         <div class="stat-box">
@@ -1703,7 +1780,7 @@ function renderWorkspace() {
         </div>
         <div class="stat-box">
           <div class="stat-label">独立数据目录</div>
-          <div class="stat-val" style="font-size:11px;">${escapeHtml(p.user_data_dir || '—')}</div>
+          <div class="stat-val" style="font-size:var(--fs-xs);">${escapeHtml(p.user_data_dir || '首次启动后创建')}</div>
           <div class="stat-sub">语言：${escapeHtml(p.lang || 'en-US')} · 种子：#${escapeHtml(String(p.fingerprint_seed || ''))}</div>
         </div>
         <div class="stat-box">
@@ -1711,7 +1788,7 @@ function renderWorkspace() {
           <div class="stat-val">${Number(storage.reclaimable_mb || 0).toFixed(2)} MB</div>
           <div class="stat-sub" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
             <span>Cookie 100% 免疫</span>
-            <button type="button" class="btn btn-xs" onclick="pruneProfileCache('${escapeHtml(p.id)}')">🧹 瘦身缓存</button>
+            <button type="button" class="btn btn-xs" onclick="pruneProfileCache('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-trash"/></svg>瘦身缓存</button>
           </div>
         </div>
       </div>
@@ -1752,7 +1829,7 @@ function renderProfileInspector() {
   host.innerHTML = `
     <div class="dbox">
       <div class="dbox-head">
-        <span>🌐 网络出口</span>
+        <span><svg class="i"><use href="#i-globe"/></svg>网络出口</span>
         <span class="meta-tag ${p.running ? 'ok' : ''}">${p.running ? '活跃' : '离线'}</span>
       </div>
       <div class="kvr"><span>代理方案</span><b>${escapeHtml(relayDesc)}</b></div>
@@ -1763,7 +1840,7 @@ function renderProfileInspector() {
 
     <div class="dbox">
       <div class="dbox-head">
-        <span>📦 隔离存储与指纹</span>
+        <span><svg class="i"><use href="#i-download"/></svg>隔离存储与指纹</span>
         <span class="meta-tag">${escapeHtml(getEngineLabel(p.engine_id))}</span>
       </div>
       <div class="kvr"><span>绑定类型</span><b>${escapeHtml(p.app_id || '通用网页')}</b></div>
@@ -1771,13 +1848,13 @@ function renderProfileInspector() {
       <div class="kvr"><span>指纹种子</span><b>#${escapeHtml(String(p.fingerprint_seed || ''))}</b></div>
       <div class="kvr"><span>可清理缓存</span><b>${Number(storage.reclaimable_mb || 0).toFixed(2)} MB</b></div>
       <div style="display:flex;gap:6px;margin-top:2px;">
-        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="pruneProfileCache('${escapeHtml(p.id)}')">🧹 清理缓存</button>
-        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="openProfileModal('${escapeHtml(p.id)}')">⚙ 配置</button>
+        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="pruneProfileCache('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-trash"/></svg>清理缓存</button>
+        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="openProfileModal('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-settings"/></svg>配置</button>
       </div>
     </div>
 
     <div class="dbox">
-      <div class="dbox-head"><span>🧩 插件视图</span></div>
+      <div class="dbox-head"><span><svg class="i"><use href="#i-puzzle"/></svg>插件视图</span></div>
       <div style="font-size:var(--fs-xs);color:var(--text-2);line-height:1.5;">
         当前已启用 <b>${state.panels.length}</b> 个适用插件面板，可点击「插件扩展」标签查看与执行快捷操作。
       </div>
@@ -1955,8 +2032,14 @@ function openProfileContextMenu(ev, profileId) {
   const p = state.profiles.find((x) => x.id === profileId);
   const menu = document.getElementById('profileCtxMenu');
   if (!p || !menu) return;
+  // P1-11: mark which identity the menu acts on
+  document.querySelectorAll('.ctx-target').forEach((el) => el.classList.remove('ctx-target'));
+  document
+    .querySelectorAll(`[data-profile-id="${CSS.escape(p.id)}"]`)
+    .forEach((el) => el.classList.add('ctx-target'));
   const isEmb = p.engine_id === 'webview2-embedded';
   const pinned = state.pinnedProfileIds.includes(p.id);
+  const needsKernel = !isEmb && !p.running && !isFpKernelReady();
 
   menu.innerHTML = `
     <button type="button" class="ctx-item" onclick="dismissContextMenus(); ${
@@ -1964,10 +2047,12 @@ function openProfileContextMenu(ev, profileId) {
         ? `openEmbeddedProfile('${escapeHtml(p.id)}')`
         : p.running
           ? `focusProfile('${escapeHtml(p.id)}')`
-          : `launchProfile('${escapeHtml(p.id)}')`
-    }">
-      <span class="ctx-item-left"><svg class="i"><use href="#i-play"/></svg><span>${
-        p.running ? (isEmb ? '切入内置窗口' : '置顶贴齐窗口') : '启动会话'
+          : needsKernel
+            ? 'openSettingsToEngine()'
+            : `launchProfile('${escapeHtml(p.id)}')`
+    }"${needsKernel ? ` title="${FP_KERNEL_MISSING_TIP}"` : ''}>
+      <span class="ctx-item-left"><svg class="i"><use href="#i-${needsKernel ? 'download' : 'play'}"/></svg><span>${
+        p.running ? (isEmb ? '切入内置窗口' : '置顶贴齐窗口') : needsKernel ? '安装防指纹内核' : '启动会话'
       }</span></span>
       <kbd>Enter</kbd>
     </button>
@@ -2074,6 +2159,12 @@ async function closeEmbeddedProfile(id) {
 }
 
 async function launchProfile(id) {
+  const target = state.profiles.find((x) => x.id === id);
+  if (target && target.engine_id !== 'webview2-embedded' && !target.running && !isFpKernelReady()) {
+    toast(`${FP_KERNEL_MISSING_TIP}，已为你打开安装引导`, true);
+    openSettingsToEngine();
+    return;
+  }
   try {
     toast('正在执行启动前节点测活与启动...');
     const res = await api(`/api/profiles/${encodeURIComponent(id)}/launch`, {

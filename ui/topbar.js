@@ -106,7 +106,8 @@ async function toggleSwitcherPopover(ev) {
   if (popShowTimer) { clearTimeout(popShowTimer); popShowTimer = null; }
   if (popHideTimer) { clearTimeout(popHideTimer); popHideTimer = null; }
   const r = btn.getBoundingClientRect();
-  const estH = Math.max(150, Math.min(420, 74 + Math.max(1, tbState.embeddedCount) * 48));
+  // Initial guess only; popover.js measures its content and fits the window exactly.
+  const estH = Math.max(150, Math.min(460, 96 + Math.min(5, Math.max(1, tbState.embeddedCount)) * 62));
   tbState.popoverOpen = true;
   tbState.popoverMode = 'switcher';
   try {

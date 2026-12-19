@@ -2,10 +2,10 @@
 
 const STORE_CATEGORIES = [
   { id: 'ALL', label: '全部' },
-  { id: 'platform', label: '🌐 平台适配' },
-  { id: 'monitoring', label: '📊 监控告警' },
-  { id: 'network', label: '📡 网络代理' },
-  { id: 'tools', label: '🛠 效率工具' },
+  { id: 'platform', label: '平台适配' },
+  { id: 'monitoring', label: '监控告警' },
+  { id: 'network', label: '网络代理' },
+  { id: 'tools', label: '效率工具' },
 ];
 
 const PERMISSION_LABELS = {
@@ -30,7 +30,7 @@ function describePermission(pm) {
 
 function categoryBadgeLabel(cat) {
   const found = STORE_CATEGORIES.find((x) => x.id === cat);
-  return found ? found.label : '🛠 效率工具';
+  return found ? found.label : '效率工具';
 }
 
 // ---------------- Plugin Center Modal ----------------
@@ -79,7 +79,7 @@ function renderPluginTrustPrompt() {
   const perms = Array.isArray(t.permissions) ? t.permissions : [];
   const busy = state.installingPluginKey === (t.busyKey || t.id || '__confirm__');
   const sigBadge = t.signature_verified
-    ? '<span class="meta-tag sig-ok">🛡️ 已通过官方 Ed25519 数字签名认证</span>'
+    ? '<span class="meta-tag sig-ok"><svg class="i"><use href="#i-shield"/></svg>已通过官方 Ed25519 数字签名认证</span>'
     : '<span class="meta-tag sig-warn">⚠ 第三方未签名插件包</span>';
   const warnBox = t.signature_verified
     ? `<div class="notice-bar" style="margin:6px 0;">该插件包已通过内置官方公钥验签，安装包完整性与发布者身份均已确认。</div>`
@@ -92,25 +92,25 @@ function renderPluginTrustPrompt() {
       <div class="plugin-trust-head">
         <div>
           <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span>🛡 安装前安全与权限确认 · ${escapeHtml(t.name || t.id || '外部插件包')}</span>
+            <span><svg class="i"><use href="#i-shield"/></svg>安装前安全与权限确认 · ${escapeHtml(t.name || t.id || '外部插件包')}</span>
             ${t.version ? `<span class="meta-tag">v${escapeHtml(t.version)}</span>` : ''}
             ${sigBadge}
           </div>
-          <div style="font-size:11.3px;color:var(--text-secondary);margin-top:3px;">
+          <div style="font-size:var(--fs-xs);color:var(--text-secondary);margin-top:3px;">
             ${t.id ? `插件 ID：<code>${escapeHtml(t.id)}</code>` : ''}
             ${t.sourceLabel ? ` · 来源：<span>${escapeHtml(t.sourceLabel)}</span>` : ''}
             ${t.sha256 ? ` · SHA-256：<code>${escapeHtml(t.sha256.slice(0, 16))}…</code>` : ''}
           </div>
         </div>
       </div>
-      ${t.description ? `<div style="font-size:11.8px;color:var(--text-secondary);margin:4px 0;">${escapeHtml(t.description)}</div>` : ''}
+      ${t.description ? `<div style="font-size:var(--fs-xs);color:var(--text-secondary);margin:4px 0;">${escapeHtml(t.description)}</div>` : ''}
       ${warnBox}
       <div class="plugin-trust-perms">
-        <div style="font-size:11.5px;font-weight:600;margin-bottom:4px;">📋 插件声明权限：</div>
+        <div style="font-size:var(--fs-xs);font-weight:600;margin-bottom:4px;"><svg class="i"><use href="#i-copy"/></svg>插件声明权限：</div>
         ${
           perms.length
             ? `<ul>${perms.map((pm) => `<li><code>${escapeHtml(pm)}</code> ${PERMISSION_LABELS[pm] ? `— ${escapeHtml(PERMISSION_LABELS[pm])}` : ''}</li>`).join('')}</ul>`
-            : `<div style="font-size:11.3px;color:var(--text-muted);">未声明特殊权限字段（仍需注意本地插件享有基础运行环境权限）。</div>`
+            : `<div style="font-size:var(--fs-xs);color:var(--text-muted);">未声明特殊权限字段（仍需注意本地插件享有基础运行环境权限）。</div>`
         }
       </div>
       ${
@@ -121,7 +121,7 @@ function renderPluginTrustPrompt() {
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
         <button class="btn btn-sm" onclick="cancelPluginTrustPrompt()" ${busy ? 'disabled' : ''}>取消安装</button>
         <button class="btn btn-sm btn-primary" onclick="confirmPendingPluginInstall()" ${busy || t.compatible === false ? 'disabled' : ''}>
-          ${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : t.signature_verified ? '⚡ 确认安装' : '✓ 我信任该来源，继续安装'}
+          ${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : t.signature_verified ? '<svg class="i"><use href="#i-zap"/></svg>确认安装' : '✓ 我信任该来源，继续安装'}
         </button>
       </div>
     </div>
@@ -134,7 +134,7 @@ function buildStoreCatalogCardsHtml() {
     return `<div class="probe-banner"><span class="spinner"></span><span>正在通过全局网络通道拉取在线插件目录并执行 Ed25519 签名验证...</span></div>`;
   }
   if (!catalog.length) {
-    return `<div class="notice-bar">点击右上角「🔄 检查市场与更新」拉取官方/自定义插件源目录；也可切换到「📥 本地 ZIP / URL 安装」直接导入离线插件包。</div>`;
+    return `<div class="notice-bar">点击右上角「<svg class="i"><use href="#i-refresh"/></svg>检查市场与更新」拉取官方/自定义插件源目录；也可切换到「<svg class="i"><use href="#i-download"/></svg>本地 ZIP / URL 安装」直接导入离线插件包。</div>`;
   }
 
   const catFilter = state.storeCategoryFilter || 'ALL';
@@ -166,17 +166,17 @@ function buildStoreCatalogCardsHtml() {
     .map((c) => {
       const busy = state.installingPluginKey === c.id;
       const sigTag = c.signature_verified
-        ? '<span class="meta-tag sig-ok" title="已通过内置 Ed25519 官方公钥签名验签">🛡️ 官方签名认证</span>'
+        ? '<span class="meta-tag sig-ok" title="已通过内置 Ed25519 官方公钥签名验签">官方签名认证</span>'
         : '<span class="meta-tag sig-warn" title="未附带有效官方 Ed25519 签名，安装前将弹出安全确认">⚠ 第三方未签名</span>';
       let actionBtn = '';
       if (!c.compatible) {
         actionBtn = `<span class="meta-tag err">需 PrismDock ≥ v${escapeHtml(c.min_prismdock_version)}</span>`;
       } else if (c.has_update) {
-        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 更新中...' : `⬆ 更新到 v${escapeHtml(c.version)}`}</button>`;
+        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 更新中...' : `<svg class="i"><use href="#i-download"/></svg>更新到 v${escapeHtml(c.version)}`}</button>`;
       } else if (c.installed) {
         actionBtn = `<span class="meta-tag ok">✓ 已安装最新 (v${escapeHtml(c.installed_version)})</span>`;
       } else {
-        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : '⬇ 一键安装'}</button>`;
+        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : '<svg class="i"><use href="#i-download"/></svg>一键安装'}</button>`;
       }
       const badgeChip =
         c.kind === 'app' && c.badge
@@ -192,10 +192,10 @@ function buildStoreCatalogCardsHtml() {
               <span class="meta-tag">${escapeHtml(categoryBadgeLabel(c.category))}</span>
               <span class="meta-tag">v${escapeHtml(c.version)}</span>
             </div>
-            <div style="font-size:11.6px;color:var(--text-secondary);line-height:1.48;">${escapeHtml(c.summary)}</div>
+            <div style="font-size:var(--fs-xs);color:var(--text-secondary);line-height:1.48;">${escapeHtml(c.summary)}</div>
             ${
               c.changelog
-                ? `<div class="store-changelog">📝 <strong>v${escapeHtml(c.version)} 更新说明：</strong>${escapeHtml(c.changelog)}</div>`
+                ? `<div class="store-changelog"><strong>v${escapeHtml(c.version)} 更新说明：</strong>${escapeHtml(c.changelog)}</div>`
                 : ''
             }
             <div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap;">
@@ -234,18 +234,18 @@ function renderPluginModal() {
   const tabsHtml = `
     <div class="plugin-modal-tabs">
       <button class="plugin-modal-tab ${tab === 'installed' ? 'active' : ''}" onclick="setPluginModalTab('installed')">
-        📦 已安装 (${state.plugins.length})
-        ${updatesList.length ? `<span class="meta-tag ok" style="margin-left:4px;">⬆ ${updatesList.length} 可更新</span>` : ''}
+        已安装 (${state.plugins.length})
+        ${updatesList.length ? `<span class="meta-tag ok" style="margin-left:4px;">${updatesList.length} 可更新</span>` : ''}
       </button>
       <button class="plugin-modal-tab ${tab === 'store' ? 'active' : ''}" onclick="setPluginModalTab('store')">
-        🛒 在线市场与更新
+        在线市场与更新
       </button>
       <button class="plugin-modal-tab ${tab === 'install' ? 'active' : ''}" onclick="setPluginModalTab('install')">
-        📥 本地 ZIP / URL 安装
+        本地 ZIP / URL 安装
       </button>
       <div style="margin-left:auto;">
         <button class="btn btn-xs" onclick="checkPluginStoreUpdates(false)" ${state.checkingPluginUpdates ? 'disabled' : ''}>
-          ${state.checkingPluginUpdates ? '<span class="spinner spinner-sm"></span> 检查中...' : '🔄 检查市场与更新'}
+          ${state.checkingPluginUpdates ? '<span class="spinner spinner-sm"></span> 检查中...' : '<svg class="i"><use href="#i-refresh"/></svg>检查市场与更新'}
         </button>
       </div>
     </div>
@@ -259,7 +259,7 @@ function renderPluginModal() {
     const regHtml = state.showRegistryEditor
       ? `
         <div class="plugin-install-box" style="margin-bottom:10px;">
-          <div style="font-weight:600;font-size:12.4px;">⚙ 已配置的插件市场 / 更新源（公开源 & 私有源 / R2 CDN）</div>
+          <div style="font-weight:600;font-size:12.4px;"><svg class="i"><use href="#i-settings"/></svg>已配置的插件市场 / 更新源（公开源 & 私有源 / R2 CDN）</div>
           ${
             state.pluginRegistries.length
               ? state.pluginRegistries
@@ -267,8 +267,8 @@ function renderPluginModal() {
                     (r, i) => `
                   <div class="registry-row">
                     <div style="min-width:0;flex:1;">
-                      <div style="font-weight:600;">${escapeHtml(r.name)} ${r.auth_header ? '<span class="meta-tag">🔒 Token</span>' : ''}</div>
-                      <div style="font-family:var(--font-mono);font-size:10.6px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(r.url)}">${escapeHtml(r.url)}</div>
+                      <div style="font-weight:600;">${escapeHtml(r.name)} ${r.auth_header ? '<span class="meta-tag"><svg class="i"><use href="#i-lock"/></svg>Token</span>' : ''}</div>
+                      <div style="font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(r.url)}">${escapeHtml(r.url)}</div>
                     </div>
                     <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                       <button class="btn btn-xs" onclick="togglePluginRegistry(${i})">${r.enabled ? '已启用' : '已停用'}</button>
@@ -278,7 +278,7 @@ function renderPluginModal() {
                 `
                   )
                   .join('')
-              : '<div style="font-size:11.5px;color:var(--text-muted);">暂未配置在线插件源。</div>'
+              : '<div style="font-size:var(--fs-xs);color:var(--text-muted);">暂未配置在线插件源。</div>'
           }
           <div class="form-grid">
             <div class="form-field">
@@ -296,7 +296,7 @@ function renderPluginModal() {
           </div>
           <div style="display:flex;justify-content:flex-end;gap:6px;">
             <button class="btn btn-xs" onclick="state.showRegistryEditor=false;renderPluginModal()">收起</button>
-            <button class="btn btn-xs btn-primary" onclick="addPluginRegistry()">➕ 添加插件源</button>
+            <button class="btn btn-xs btn-primary" onclick="addPluginRegistry()"><svg class="i"><use href="#i-plus"/></svg>添加插件源</button>
           </div>
         </div>
       `
@@ -323,7 +323,7 @@ function renderPluginModal() {
           <input
             id="storeSearchInput"
             class="store-search-input"
-            placeholder="🔍 搜索插件名称、简介、平台或权限…"
+            placeholder="搜索插件名称、简介、平台或权限…"
             value="${escapeHtml(state.storeSearchQuery || '')}"
             oninput="updateStoreSearch(this.value)"
           />
@@ -339,9 +339,9 @@ function renderPluginModal() {
 
     body.innerHTML = `
       ${tabsHtml}
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:11.5px;color:var(--text-secondary);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:var(--fs-xs);color:var(--text-secondary);">
         <span>当前已启用 ${state.pluginRegistries.filter((r) => r.enabled).length} 个插件源 · 官方包自动通过内置 <strong>Ed25519 公钥</strong> 验证完整性。</span>
-        <button class="btn btn-xs" onclick="state.showRegistryEditor=!state.showRegistryEditor;renderPluginModal()">⚙ 管理插件源</button>
+        <button class="btn btn-xs" onclick="state.showRegistryEditor=!state.showRegistryEditor;renderPluginModal()"><svg class="i"><use href="#i-settings"/></svg>管理插件源</button>
       </div>
       ${regHtml}
       ${trustHtml}
@@ -359,20 +359,20 @@ function renderPluginModal() {
       ${tabsHtml}
       ${trustHtml}
       <div class="plugin-install-box" style="margin-bottom:10px;">
-        <div style="font-weight:600;font-size:12.6px;">📦 方式 1：本地 .zip 插件包安全预检与热安装</div>
-        <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.5;">
+        <div style="font-weight:600;font-size:12.6px;"><svg class="i"><use href="#i-download"/></svg>方式 1：本地 .zip 插件包安全预检与热安装</div>
+        <div style="font-size:var(--fs-xs);color:var(--text-secondary);line-height:1.5;">
           选择 <code>.zip</code> 后会先<strong>静态读取 manifest 与权限清单</strong>（不执行任何代码），经您确认后解压至 <code>data/plugins/</code> 立即生效；覆盖升级自动保留 <code>settings.json</code> 与 <code>workspace/</code>。
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <input id="plgZipFile" type="file" accept=".zip" style="font-size:12px;flex:1;" />
           <button class="btn btn-primary btn-sm" ${busyZip ? 'disabled' : ''} onclick="inspectAndPromptLocalZip()">
-            ${busyZip ? '<span class="spinner spinner-sm"></span> 检测中...' : '🛡 安全预检并安装'}
+            ${busyZip ? '<span class="spinner spinner-sm"></span> 检测中...' : '<svg class="i"><use href="#i-shield"/></svg>安全预检并安装'}
           </button>
         </div>
       </div>
 
       <div class="plugin-install-box">
-        <div style="font-weight:600;font-size:12.6px;">🌐 方式 2：通过 HTTPS 链接在线安装</div>
+        <div style="font-weight:600;font-size:12.6px;"><svg class="i"><use href="#i-globe"/></svg>方式 2：通过 HTTPS 链接在线安装</div>
         <div class="form-field">
           <label>插件 .zip 下载地址（https://）</label>
           <input id="plgInstallUrl" placeholder="https://github.com/.../releases/download/.../plugin-1.1.0.zip" />
@@ -389,7 +389,7 @@ function renderPluginModal() {
         </div>
         <div style="display:flex;justify-content:flex-end;">
           <button class="btn btn-primary btn-sm" ${busyUrl ? 'disabled' : ''} onclick="promptInstallPluginFromUrl()">
-            ${busyUrl ? '<span class="spinner spinner-sm"></span> 下载并安装中...' : '⬇ 下载并热安装'}
+            ${busyUrl ? '<span class="spinner spinner-sm"></span> 下载并安装中...' : '<svg class="i"><use href="#i-download"/></svg>下载并热安装'}
           </button>
         </div>
       </div>
@@ -400,7 +400,7 @@ function renderPluginModal() {
   // Default tab: Installed plugins
   const filterApps = [
     { id: 'ALL', label: '全部' },
-    { id: 'global', label: '🌐 通用' },
+    { id: 'global', label: '通用' },
     ...state.apps.map((a) => ({ id: a.target_app, label: a.name })),
   ];
   const filtered = state.plugins.filter(
@@ -427,20 +427,20 @@ function renderPluginModal() {
             <div style="font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
               <span>${escapeHtml(p.name)}</span>
               ${p.kind === 'app' ? '<span class="meta-tag ok">应用提供者</span>' : '<span class="meta-tag">功能扩展</span>'}
-              ${p.source === 'builtin' ? '<span class="meta-tag">内置</span>' : p.signature_verified ? '<span class="meta-tag sig-ok">🛡️ 官方签名</span>' : '<span class="meta-tag">用户安装</span>'}
-              ${p.is_private ? '<span class="meta-tag" style="color:var(--amber);">🔒 私有</span>' : ''}
+              ${p.source === 'builtin' ? '<span class="meta-tag">内置</span>' : p.signature_verified ? '<span class="meta-tag sig-ok"><svg class="i"><use href="#i-shield"/></svg>官方签名</span>' : '<span class="meta-tag">用户安装</span>'}
+              ${p.is_private ? '<span class="meta-tag" style="color:var(--amber);"><svg class="i"><use href="#i-lock"/></svg>私有</span>' : ''}
               ${appPill(p.target_app)}
               <span class="meta-tag">v${escapeHtml(p.version)}</span>
             </div>
-            <div style="font-size:11.6px;color:var(--text-secondary);line-height:1.48;">${escapeHtml(p.description)}</div>
-            ${p.load_error ? `<div style="margin-top:5px;font-size:11.3px;color:var(--red);font-family:var(--font-mono);">⚠ 加载失败：${escapeHtml(p.load_error)}</div>` : ''}
+            <div style="font-size:var(--fs-xs);color:var(--text-secondary);line-height:1.48;">${escapeHtml(p.description)}</div>
+            ${p.load_error ? `<div style="margin-top:5px;font-size:var(--fs-xs);color:var(--red);font-family:var(--font-mono);">⚠ 加载失败：${escapeHtml(p.load_error)}</div>` : ''}
             <div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
               ${p.home_url ? `<span class="meta-tag">${escapeHtml(p.home_url)}</span>` : ''}
               ${(p.cookie_domains || []).length ? `<span class="meta-tag">cookie: ${escapeHtml(p.cookie_domains.join(', '))}</span>` : ''}
               ${(p.permissions || []).map((pm) => `<span class="meta-tag" title="${escapeHtml(describePermission(pm))}">权限: ${escapeHtml(pm)}</span>`).join('')}
-              ${upd ? `<button class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(p.id)}')">${busy ? '更新中...' : `⬆ 在线更新到 v${escapeHtml(upd.version)}`}</button>` : ''}
-              ${p.enabled && p.loaded && p.ui_entry ? `<button class="btn btn-xs btn-primary" onclick="closeModal('pluginModal').then(()=>openPluginWorkbench('${escapeHtml(p.id)}'))">🚀 打开工作台</button>` : ''}
-              ${p.can_uninstall ? `<button class="btn btn-xs btn-danger" onclick="uninstallUserPlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')">🗑 卸载</button>` : ''}
+              ${upd ? `<button class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(p.id)}')">${busy ? '更新中...' : `<svg class="i"><use href="#i-download"/></svg>在线更新到 v${escapeHtml(upd.version)}`}</button>` : ''}
+              ${p.enabled && p.loaded && p.ui_entry ? `<button class="btn btn-xs btn-primary" onclick="closeModal('pluginModal').then(()=>openPluginWorkbench('${escapeHtml(p.id)}'))"><svg class="i"><use href="#i-play"/></svg>打开工作台</button>` : ''}
+              ${p.can_uninstall ? `<button class="btn btn-xs btn-danger" onclick="uninstallUserPlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')"><svg class="i"><use href="#i-trash"/></svg>卸载</button>` : ''}
             </div>
           </div>
           <div class="switch ${p.enabled ? 'on' : ''}" onclick="togglePlugin('${escapeHtml(p.id)}', ${!p.enabled})"></div>
@@ -449,7 +449,7 @@ function renderPluginModal() {
       })
       .join('')}
     <div class="notice-bar">
-      📐 <strong>开放插件与安全隔离契约</strong>：内置基础插件位于 <code>plugins/</code>，市场/用户安装插件位于 <code>data/plugins/</code>（主程序升级 100% 保留）。所有插件 DPAPI 密钥严格按 <code>plugin:&lt;id&gt;:*</code> 命名空间隔离，官方商店包支持 Ed25519 数字签名校验。
+      <strong>开放插件与安全隔离契约</strong>：内置基础插件位于 <code>plugins/</code>，市场/用户安装插件位于 <code>data/plugins/</code>（主程序升级 100% 保留）。所有插件 DPAPI 密钥严格按 <code>plugin:&lt;id&gt;:*</code> 命名空间隔离，官方商店包支持 Ed25519 数字签名校验。
     </div>
   `;
 }
@@ -531,7 +531,7 @@ async function installCatalogPlugin(pluginId) {
     });
     state.pendingPluginTrust = null;
     const verb = res.upgraded ? '在线升级' : '安装';
-    const sigMsg = res.signature_verified ? '（🛡️ Ed25519 验签通过）' : '';
+    const sigMsg = res.signature_verified ? '（Ed25519 验签通过）' : '';
     toast(`✅ 已完成${verb}：${res.plugin.name} v${res.plugin.version}${sigMsg}`);
     await refreshBootstrap(true);
     await checkPluginStoreUpdates(true);

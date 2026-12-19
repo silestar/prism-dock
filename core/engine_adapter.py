@@ -10,6 +10,7 @@ and bounded disk cache sizes.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -99,6 +100,11 @@ class EngineAdapter(ABC):
         """Return the resolved executable path if installed locally."""
 
     def is_available(self) -> bool:
+        # Dev aid: PRISMDOCK_SIMULATE_MISSING_ENGINE=fingerprint-chromium makes the
+        # engine report as not installed, to test the "kernel missing" UI locally.
+        simulated = os.environ.get("PRISMDOCK_SIMULATE_MISSING_ENGINE", "")
+        if self.engine_id in {s.strip() for s in simulated.split(",") if s.strip()}:
+            return False
         exe = self.get_executable_path()
         return bool(exe and exe.exists())
 
