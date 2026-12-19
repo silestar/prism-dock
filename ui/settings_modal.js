@@ -177,7 +177,7 @@ function renderSettingsModal() {
       <div class="update-panel-detail">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;">
           <span style="color:var(--green);font-weight:600;">✓ ${escapeHtml(u.message || `当前已是最新版本 v${state.version}`)}</span>
-          <span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">检查于 ${escapeHtml(formatUtcShort(u.last_checked_at))}</span>
+          <span style="font-size:var(--fs-xs);color:var(--text-muted);font-family:var(--font-mono);">检查于 ${escapeHtml(formatUtcShort(u.last_checked_at))}</span>
         </div>
       </div>
     `;
@@ -208,7 +208,7 @@ function renderSettingsModal() {
           <span id="updProgressStats">${escapeHtml(statsText)}</span>
         </div>
         <div class="update-actions-row">
-          <span style="font-size:11px;color:var(--text-muted);">下载完成后自动校验完整性，不会影响 data/ 目录下的任何账号数据。</span>
+          <span style="font-size:var(--fs-xs);color:var(--text-muted);">下载完成后自动校验完整性，不会影响 data/ 目录下的任何账号数据。</span>
           <button id="btnCancelUpdate" class="btn btn-xs btn-danger" onclick="cancelUpdateDownload()">取消下载</button>
         </div>
       `;
@@ -221,15 +221,15 @@ function renderSettingsModal() {
       `;
     } else if (u.state === 'ready') {
       progressAndActions = `
-        <div style="font-size:11.6px;color:var(--green);">${escapeHtml(u.message || '更新包已就绪')}</div>
+        <div style="font-size:var(--fs-xs);color:var(--green);">${escapeHtml(u.message || '更新包已就绪')}</div>
         <div class="update-actions-row">
-          <span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">${escapeHtml(u.asset_name || '')} · ${formatBytesMb(u.asset_size)}</span>
+          <span style="font-size:var(--fs-xs);color:var(--text-muted);font-family:var(--font-mono);">${escapeHtml(u.asset_name || '')} · ${formatBytesMb(u.asset_size)}</span>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn btn-sm" onclick="openUpdatesFolder()">📂 查看更新包</button>
+            <button class="btn btn-sm" onclick="openUpdatesFolder()"><svg class="i"><use href="#i-database"/></svg>查看更新包</button>
             ${
               u.install_mode === 'source'
-                ? `<button class="btn btn-primary btn-sm" onclick="openReleasePage()">🔗 前往 GitHub Release</button>`
-                : `<button class="btn btn-primary btn-sm" onclick="applyDownloadedUpdate()">🚀 重启并安装更新</button>`
+                ? `<button class="btn btn-primary btn-sm" onclick="openReleasePage()"><svg class="i"><use href="#i-arrow"/></svg>前往 GitHub Release</button>`
+                : `<button class="btn btn-primary btn-sm" onclick="applyDownloadedUpdate()"><svg class="i"><use href="#i-play"/></svg>重启并安装更新</button>`
             }
           </div>
         </div>
@@ -244,7 +244,7 @@ function renderSettingsModal() {
           : '';
       progressAndActions = `
         <div class="update-actions-row">
-          <span style="font-size:11px;color:var(--text-muted);">
+          <span style="font-size:var(--fs-xs);color:var(--text-muted);">
             ${
               hasAsset
                 ? `自动匹配 ${kindLabel}：<code>${escapeHtml(u.asset_name)}</code>（${formatBytesMb(u.asset_size)}）`
@@ -256,7 +256,7 @@ function renderSettingsModal() {
             ${
               hasAsset
                 ? `<button class="btn btn-primary btn-sm" onclick="startUpdateDownload()">⬇ 立即下载更新</button>`
-                : `<button class="btn btn-primary btn-sm" onclick="openReleasePage()">🔗 前往 GitHub 下载</button>`
+                : `<button class="btn btn-primary btn-sm" onclick="openReleasePage()"><svg class="i"><use href="#i-arrow"/></svg>前往 GitHub 下载</button>`
             }
           </div>
         </div>
@@ -267,11 +267,11 @@ function renderSettingsModal() {
       <div class="update-panel-detail">
         <div class="update-panel-head">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <strong style="font-size:12.8px;">🎉 发现新版本 v${escapeHtml(u.latest_version || '')}</strong>
+            <strong style="font-size:12.8px;">发现新版本 v${escapeHtml(u.latest_version || '')}</strong>
             <span class="meta-tag ok">${escapeHtml(u.release_name || `v${u.latest_version}`)}</span>
             ${shaBadge}
           </div>
-          ${u.published_at ? `<span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">发布于 ${escapeHtml(formatUtcShort(u.published_at))}</span>` : ''}
+          ${u.published_at ? `<span style="font-size:var(--fs-xs);color:var(--text-muted);font-family:var(--font-mono);">发布于 ${escapeHtml(formatUtcShort(u.published_at))}</span>` : ''}
         </div>
         ${notesBlock}
         ${progressAndActions}
@@ -302,7 +302,7 @@ function renderSettingsModal() {
   ].join('');
 
   const categories = [
-    { id: 'general', label: '常规', icon: '#i-settings', title: '常规外观与整机迁移' },
+    { id: 'general', label: '常规', icon: '#i-settings', title: '常规' },
     { id: 'performance', label: '性能与并发', icon: '#i-zap', title: '并发防风控与内存存储' },
     { id: 'window', label: '窗口与内核', icon: '#i-window', title: '窗口托盘与防指纹浏览器内核' },
     { id: 'security', label: '隐私与安全', icon: '#i-lock', title: 'PIN 隐私锁与加密存储' },
@@ -356,9 +356,9 @@ function renderSettingsModal() {
             <div class="setting-desc">使用主密码加密打包身份档案、标签、凭据、已安装插件及 Cookie（自动排除缓存体积与本机 PIN 锁）。</div>
           </div>
           <div class="setting-ctrl">
-            <button type="button" class="btn btn-sm" onclick="openBackupFolder()" title="打开 data/backups/">📂 备份目录</button>
-            <button type="button" class="btn btn-primary btn-sm" onclick="toggleBackupForm('export')">📦 导出备份</button>
-            <button type="button" class="btn btn-sm" onclick="toggleBackupForm('restore')">📥 导入恢复</button>
+            <button type="button" class="btn btn-sm" onclick="openBackupFolder()" title="打开 data/backups/">备份目录</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="toggleBackupForm('export')"><svg class="i"><use href="#i-download"/></svg>导出备份</button>
+            <button type="button" class="btn btn-sm" onclick="toggleBackupForm('restore')"><svg class="i"><use href="#i-download"/></svg>导入恢复</button>
           </div>
         </div>
         ${renderBackupSubPanel()}
@@ -413,7 +413,7 @@ function renderSettingsModal() {
             <div class="setting-desc">卸载所有非当前展示的后台内置容器（当前后台常驻 <strong>${bgCount}</strong> 个），登录态完整保留在磁盘。</div>
           </div>
           <div class="setting-ctrl">
-            <button type="button" class="btn btn-sm" onclick="releaseBackgroundMemory()" ${bgCount === 0 ? 'disabled' : ''}>⚡ 释放后台 (${bgCount})</button>
+            <button type="button" class="btn btn-sm" onclick="releaseBackgroundMemory()" ${bgCount === 0 ? 'disabled' : ''}><svg class="i"><use href="#i-zap"/></svg>释放后台 (${bgCount})</button>
           </div>
         </div>
         <div class="setting-row">
@@ -422,7 +422,7 @@ function renderSettingsModal() {
             <div class="setting-desc">清理所有离线身份的可再生缓存（当前可释放约 <strong>${state.totalReclaimableMb} MB</strong>），100% 不碰 Cookie 与登录态。</div>
           </div>
           <div class="setting-ctrl">
-            <button type="button" class="btn btn-sm" onclick="pruneAllIdleCaches()">🧹 立即瘦身</button>
+            <button type="button" class="btn btn-sm" onclick="pruneAllIdleCaches()"><svg class="i"><use href="#i-trash"/></svg>立即瘦身</button>
           </div>
         </div>
       </div>
@@ -453,18 +453,18 @@ function renderSettingsModal() {
             <div class="setting-title">
               Chromium 防指纹内核状态
               <span class="meta-tag ${eng?.available ? 'ok' : 'err'}">${eng?.available ? '已安装' : '未就绪'}</span>
-              <span class="meta-tag" id="engineChannelBadge" title="复用「网络与更新」中选择的下载通道">🌐 ${escapeHtml(activeChannelLabel)}</span>
+              <span class="meta-tag" id="engineChannelBadge" title="复用「网络与更新」中选择的下载通道">${escapeHtml(activeChannelLabel)}</span>
             </div>
-            <div class="setting-desc" style="font-family:var(--font-mono);font-size:11px;word-break:break-all;">${escapeHtml(eng?.executable_path || '未检测到 chrome.exe（仅使用内置单窗模式可不安装；如需独立防指纹浏览器可一键在线安装约 120 MB）')}</div>
+            <div class="setting-desc" style="font-family:var(--font-mono);font-size:var(--fs-xs);word-break:break-all;">${escapeHtml(eng?.executable_path || '未检测到 chrome.exe（仅使用内置单窗模式可不安装；如需独立防指纹浏览器可一键在线安装约 120 MB）')}</div>
           </div>
           <div class="setting-ctrl">
             ${
               ['resolving', 'downloading', 'extracting'].includes(state.engineInstaller?.state)
                 ? `<button type="button" class="btn btn-sm" disabled><span class="spinner spinner-sm"></span> ${state.engineInstaller.state === 'extracting' ? '解压中...' : '安装中...'}</button>`
                 : eng?.available
-                  ? `<button type="button" class="btn btn-sm" onclick="promptBindLocalEngine()">📂 更换路径</button>
-                     <button type="button" class="btn btn-danger btn-sm" onclick="closeAllSessions()">⏹ 关闭全部会话</button>`
-                  : `<button type="button" class="btn btn-sm" onclick="promptBindLocalEngine()">📂 绑定已有</button>
+                  ? `<button type="button" class="btn btn-sm" onclick="promptBindLocalEngine()"><svg class="i"><use href="#i-database"/></svg>更换路径</button>
+                     <button type="button" class="btn btn-danger btn-sm" onclick="closeAllSessions()"><svg class="i"><use href="#i-stop"/></svg>关闭全部会话</button>`
+                  : `<button type="button" class="btn btn-sm" onclick="promptBindLocalEngine()"><svg class="i"><use href="#i-database"/></svg>绑定已有</button>
                      <button type="button" class="btn btn-primary btn-sm" onclick="startEngineInstall()">⬇ 一键在线安装</button>`
             }
           </div>
@@ -484,10 +484,10 @@ function renderSettingsModal() {
           <div class="setting-ctrl">
             ${
               pinEnabled
-                ? `<button type="button" class="btn btn-sm" onclick="lockWorkspaceNow()">🔒 立即锁屏</button>
+                ? `<button type="button" class="btn btn-sm" onclick="lockWorkspaceNow()"><svg class="i"><use href="#i-lock"/></svg>立即锁屏</button>
                    <button type="button" class="btn btn-sm" onclick="state.pinFormMode='set';renderSettingsModal()">修改 PIN</button>
                    <button type="button" class="btn btn-danger btn-sm" onclick="state.pinFormMode='disable';renderSettingsModal()">关闭</button>`
-                : `<button type="button" class="btn btn-sm btn-primary" onclick="state.pinFormMode='set';renderSettingsModal()">🔐 设置 PIN</button>`
+                : `<button type="button" class="btn btn-sm btn-primary" onclick="state.pinFormMode='set';renderSettingsModal()"><svg class="i"><use href="#i-lock"/></svg>设置 PIN</button>`
             }
           </div>
         </div>
@@ -539,9 +539,9 @@ function renderSettingsModal() {
             <div class="setting-desc">开源仓库：<code>github.com/${escapeHtml(u.repo || 'silestar/prism-dock')}</code> · 升级过程自动保留 <code>data/</code> 下所有身份数据。</div>
           </div>
           <div class="setting-ctrl">
-            <button type="button" class="btn btn-sm" onclick="openReleasePage()">🔗 Releases</button>
+            <button type="button" class="btn btn-sm" onclick="openReleasePage()"><svg class="i"><use href="#i-arrow"/></svg>Releases</button>
             <button type="button" class="btn btn-primary btn-sm" ${isCheckingUpd || u.state === 'downloading' || u.state === 'applying' ? 'disabled' : ''} onclick="checkForUpdates(false)">
-              ${isCheckingUpd ? '<span class="spinner spinner-sm"></span> 检查中...' : '🔄 检查更新'}
+              ${isCheckingUpd ? '<span class="spinner spinner-sm"></span> 检查中...' : '<svg class="i"><use href="#i-refresh"/></svg>检查更新'}
             </button>
           </div>
         </div>
@@ -607,7 +607,7 @@ function renderSettingsModal() {
   body.innerHTML = `
     <nav class="settings-v2-nav">
       <div class="settings-v2-brand">
-        <span>⚙ 系统设置</span>
+        <span><svg class="i"><use href="#i-settings"/></svg>系统设置</span>
         <span class="ver-pill">v${escapeHtml(state.version || '1.4.0')}</span>
       </div>
       ${navHtml}
@@ -648,7 +648,7 @@ function renderEngineInstallerDetail() {
           <span id="engProgressStats">${escapeHtml(metaRight)}</span>
         </div>
         <div class="update-actions-row">
-          <span style="font-size:11px;color:var(--text-muted);">安装至程序同级 <code>engines/</code> 目录，完成后自动清理压缩包且无需重启 PrismDock。</span>
+          <span style="font-size:var(--fs-xs);color:var(--text-muted);">安装至程序同级 <code>engines/</code> 目录，完成后自动清理压缩包且无需重启 PrismDock。</span>
           ${ei.state !== 'extracting' ? '<button id="btnCancelEngine" class="btn btn-xs btn-danger" onclick="cancelEngineInstall()">取消下载</button>' : ''}
         </div>
       </div>
@@ -986,7 +986,7 @@ async function updateSettingLive(key, value) {
       if (key === 'update_custom_proxy') state.updateCustomProxy = value;
       const badge = document.getElementById('engineChannelBadge');
       if (badge) {
-        badge.textContent = `🌐 ${getActiveDownloadChannelLabel(state.updateProxyId)}`;
+        badge.textContent = `${getActiveDownloadChannelLabel(state.updateProxyId)}`;
       }
       const isDownloading =
         state.updater?.state === 'downloading' ||
@@ -1010,7 +1010,7 @@ async function releaseBackgroundMemory() {
     const res = await api('POST', '/api/embedded/release-background', {});
     toast(
       res.released_count > 0
-        ? `⚡ 已释放 ${res.released_count} 个后台内置容器内存（登录态 100% 保留）`
+        ? `已释放 ${res.released_count} 个后台内置容器内存（登录态 100% 保留）`
         : '当前没有隐藏的后台容器需要释放'
     );
     await refreshBootstrap(true);
@@ -1155,7 +1155,7 @@ function renderBackupSubPanel() {
       ? `<div class="notice-bar" style="margin:0;">
            ✅ 已生成加密备份 <code>${escapeHtml(last.filename)}</code>（${(last.size_bytes / 1024).toFixed(1)} KB）·
            含 ${last.summary.profiles} 身份 / ${last.summary.relays} 代理 / ${last.summary.plugins} 插件 / ${last.summary.cookie_profiles} 份 Cookie。
-           <button class="btn btn-xs" style="margin-left:8px;" onclick="openBackupFolder()">📂 打开目录</button>
+           <button class="btn btn-xs" style="margin-left:8px;" onclick="openBackupFolder()"><svg class="i"><use href="#i-database"/></svg>打开目录</button>
          </div>`
       : '';
     return `
@@ -1170,7 +1170,7 @@ function renderBackupSubPanel() {
             <input id="bkpExportPwd2" type="password" placeholder="再次输入主密码" />
           </div>
         </div>
-        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:11.6px;color:var(--text-secondary);">
+        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:var(--fs-xs);color:var(--text-secondary);">
           <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
             <input id="bkpIncCookies" type="checkbox" checked /> 包含各身份登录 Cookie（换机免重登）
           </label>
@@ -1185,7 +1185,7 @@ function renderBackupSubPanel() {
         <div style="display:flex;justify-content:flex-end;gap:8px;">
           <button class="btn btn-xs" onclick="toggleBackupForm('none')">收起</button>
           <button class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''} onclick="submitExportBackup()">
-            ${busy ? '<span class="spinner spinner-sm"></span> 加密打包中...' : '🔐 立即导出 .pdbackup'}
+            ${busy ? '<span class="spinner spinner-sm"></span> 加密打包中...' : '<svg class="i"><use href="#i-lock"/></svg>立即导出 .pdbackup'}
           </button>
         </div>
       </div>
@@ -1197,7 +1197,7 @@ function renderBackupSubPanel() {
     const insp = state.backupInspectResult || null;
     const previewHtml = insp
       ? `<div class="notice-bar" style="margin:0;">
-           🔓 <strong>解密验证通过</strong>（来自 PrismDock v${escapeHtml(insp.app_version || '?')} · ${escapeHtml(formatUtcShort(insp.created_at))}）<br/>
+           <svg class="i"><use href="#i-lock"/></svg><strong>解密验证通过</strong>（来自 PrismDock v${escapeHtml(insp.app_version || '?')} · ${escapeHtml(formatUtcShort(insp.created_at))}）<br/>
            内含：<strong>${insp.summary.profiles}</strong> 个身份档案 · <strong>${insp.summary.relays}</strong> 条代理节点 ·
            <strong>${insp.summary.plugins}</strong> 个已安装插件 · <strong>${insp.summary.cookie_profiles}</strong> 份账号 Cookie ·
            <strong>${insp.summary.secrets}</strong> 条加密凭据 · <strong>${insp.summary.skills}</strong> 个技能模板。
@@ -1222,16 +1222,16 @@ function renderBackupSubPanel() {
             <input id="bkpRestorePwd" type="password" placeholder="输入备份主密码" value="${escapeHtml(state.backupRestorePwdCache || '')}" />
           </div>
         </div>
-        ${state.backupRestoreName ? `<div style="font-size:11.2px;color:var(--text-muted);">已选择文件：<code>${escapeHtml(state.backupRestoreName)}</code></div>` : ''}
+        ${state.backupRestoreName ? `<div style="font-size:var(--fs-xs);color:var(--text-muted);">已选择文件：<code>${escapeHtml(state.backupRestoreName)}</code></div>` : ''}
         ${previewHtml}
         <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-xs" onclick="toggleBackupForm('none')">收起</button>
           <button class="btn btn-sm" ${busy ? 'disabled' : ''} onclick="inspectSelectedBackup()">
-            ${busy ? '<span class="spinner spinner-sm"></span> 验证中...' : '🔍 解密预览内容'}
+            ${busy ? '<span class="spinner spinner-sm"></span> 验证中...' : '<svg class="i"><use href="#i-search"/></svg>解密预览内容'}
           </button>
           ${
             insp
-              ? `<button class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''} onclick="submitRestoreBackup()">⚡ 确认执行还原</button>`
+              ? `<button class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''} onclick="submitRestoreBackup()"><svg class="i"><use href="#i-zap"/></svg>确认执行还原</button>`
               : ''
           }
         </div>

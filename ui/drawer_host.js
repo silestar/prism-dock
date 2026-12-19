@@ -198,12 +198,12 @@
       : '';
 
     const errBlock = panel.error
-      ? `<div style="font-size:11.2px;color:var(--red);font-family:var(--font-mono);">⚠ ${escHtml(panel.error)}</div>`
+      ? `<div style="font-size:var(--fs-xs);color:var(--red);font-family:var(--font-mono);">⚠ ${escHtml(panel.error)}</div>`
       : '';
 
     const exampleBtn =
       panel.plugin_id === 'example-reference' && opts.onPingExample
-        ? `<button class="btn btn-sm btn-primary" data-drawer-ping-example="1">🧪 测试插件 Action 回调</button>`
+        ? `<button class="btn btn-sm btn-primary" data-drawer-ping-example="1">测试插件 Action 回调</button>`
         : '';
 
     return `
@@ -345,7 +345,7 @@
       const tabsDef = [
         {
           id: '__overview__',
-          label: boxItems.length > 0 ? `📦 概览 (${boxItems.length})` : '📦 概览',
+          label: boxItems.length > 0 ? `概览 (${boxItems.length})` : '概览',
           title: '系统内置主标签页（汇总所有平铺卡片与轻量插件）',
         },
         ...tabItems.map((x) => ({

@@ -41,10 +41,10 @@ async function openProfileModal(editId = null, seedCopy = null) {
     : null);
 
   document.getElementById('profileModalTitle').textContent = editing
-    ? `⚙ 账号设置与配置 · ${editing.name}`
+    ? `账号设置与配置 · ${editing.name}`
     : seedCopy?.id
-      ? `📋 复制创建身份档案 · ${seedCopy.name || ''}`
-      : '➕ 新建隔离身份档案';
+      ? `复制创建身份档案 · ${seedCopy.name || ''}`
+      : '新建隔离身份档案';
 
   const hasProxyPool = Boolean(state.capabilities?.proxy_pool);
   const initRelayId = draft?.relay_id || '';
@@ -118,7 +118,7 @@ async function openProfileModal(editId = null, seedCopy = null) {
   const hasCurInApps = !curAppId || state.apps.some((a) => a.target_app === curAppId);
 
   const appOpts = [
-    `<option value="" ${curAppId === '' ? 'selected' : ''}>🌐 通用网站容器（自定义入口网址）</option>`,
+    `<option value="" ${curAppId === '' ? 'selected' : ''}>通用网站容器（自定义入口网址）</option>`,
     ...(!hasCurInApps
       ? [`<option value="${escapeHtml(curAppId)}" selected>⚠ ${escapeHtml(curAppId)}（插件未安装，保留原绑定）</option>`]
       : []),
@@ -135,7 +135,7 @@ async function openProfileModal(editId = null, seedCopy = null) {
     ...COMMON_TIMEZONES.map(
       (z) => `<option value="${escapeHtml(z.value)}" ${curTz === z.value ? 'selected' : ''}>${escapeHtml(z.label)}</option>`
     ),
-    `<option value="__custom__" ${curTz && !isPresetTz ? 'selected' : ''}>✏️ 自定义其他 IANA 时区...</option>`,
+    `<option value="__custom__" ${curTz && !isPresetTz ? 'selected' : ''}>自定义其他 IANA 时区...</option>`,
   ].join('');
 
   document.getElementById('profileModalBody').innerHTML = `
@@ -143,8 +143,8 @@ async function openProfileModal(editId = null, seedCopy = null) {
       <div class="form-field">
         <label>隔离运行模式</label>
         <select id="pfEngine" onchange="onModalEngineChange()">
-          <option value="webview2-embedded" ${curEngine === 'webview2-embedded' ? 'selected' : ''}>⚡ 内置单窗（独立容器 · 秒切与休眠保活）</option>
-          <option value="fingerprint-chromium" ${curEngine === 'fingerprint-chromium' ? 'selected' : ''}>🛡️ 独立防指纹浏览器（C++ 硬件隔离 · 自由多标签）</option>
+          <option value="webview2-embedded" ${curEngine === 'webview2-embedded' ? 'selected' : ''}>内置单窗（独立容器 · 秒切与休眠保活）</option>
+          <option value="fingerprint-chromium" ${curEngine === 'fingerprint-chromium' ? 'selected' : ''}>独立防指纹浏览器（C++ 硬件隔离 · 自由多标签）</option>
         </select>
       </div>
       <div class="form-field" id="pfAppSelectWrap">
@@ -217,22 +217,22 @@ async function openProfileModal(editId = null, seedCopy = null) {
         ? `
       <div class="form-field" id="pfCookieExportSection">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <label style="margin:0;">📤 当前容器 Cookie（迁移导出 · 点击按需读取）</label>
+          <label style="margin:0;"><svg class="i"><use href="#i-copy"/></svg>当前容器 Cookie（迁移导出 · 点击按需读取）</label>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <select id="pfExportCookieScope" style="width:auto;padding:3px 7px;font-size:11.2px;">
+            <select id="pfExportCookieScope" style="width:auto;padding:3px 7px;font-size:var(--fs-xs);">
               <option value="app">仅当前应用/站点域名</option>
               <option value="all">容器内全部域名</option>
             </select>
-            <button type="button" class="btn btn-xs" id="btnLoadExportCookies" onclick="loadCurrentProfileCookies('${escapeHtml(editing.id)}')">🔍 读取当前 Cookie</button>
+            <button type="button" class="btn btn-xs" id="btnLoadExportCookies" onclick="loadCurrentProfileCookies('${escapeHtml(editing.id)}')"><svg class="i"><use href="#i-search"/></svg>读取当前 Cookie</button>
           </div>
         </div>
         <div id="pfExportCookiesBox" style="display:none;flex-direction:column;gap:6px;margin-top:4px;">
           <div id="pfExportCookiesMeta" class="field-hint"></div>
-          <textarea id="pfExportCookiesText" rows="4" readonly style="font-family:var(--font-mono);font-size:11px;"></textarea>
+          <textarea id="pfExportCookiesText" rows="4" readonly style="font-family:var(--font-mono);font-size:var(--fs-xs);"></textarea>
           <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
-            <button type="button" class="btn btn-xs btn-primary" onclick="copyExportedCookies('json')">📋 一键复制 JSON（直接迁移导入）</button>
-            <button type="button" class="btn btn-xs" onclick="copyExportedCookies('header')">📋 复制 Cookie 请求头</button>
-            <button type="button" class="btn btn-xs" onclick="hideExportedCookies()">🙈 隐藏</button>
+            <button type="button" class="btn btn-xs btn-primary" onclick="copyExportedCookies('json')"><svg class="i"><use href="#i-copy"/></svg>一键复制 JSON（直接迁移导入）</button>
+            <button type="button" class="btn btn-xs" onclick="copyExportedCookies('header')"><svg class="i"><use href="#i-copy"/></svg>复制 Cookie 请求头</button>
+            <button type="button" class="btn btn-xs" onclick="hideExportedCookies()">隐藏</button>
           </div>
         </div>
       </div>
@@ -250,8 +250,8 @@ async function openProfileModal(editId = null, seedCopy = null) {
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
       ${
         editing
-          ? `<button class="btn btn-danger btn-sm" onclick="deleteProfile('${escapeHtml(editing.id)}')">🗑 删除档案记录</button>`
-          : '<span style="font-size:11px;color:var(--text-muted);">新建时自动生成独立隔离沙箱与锁定指纹种子</span>'
+          ? `<button class="btn btn-danger btn-sm" onclick="deleteProfile('${escapeHtml(editing.id)}')"><svg class="i"><use href="#i-trash"/></svg>删除档案记录</button>`
+          : '<span style="font-size:var(--fs-xs);color:var(--text-muted);">新建时自动生成独立隔离沙箱与锁定指纹种子</span>'
       }
       <div style="display:flex;gap:8px;">
         <button class="btn" onclick="closeModal('profileModal')">取消</button>
@@ -427,7 +427,7 @@ async function loadCurrentProfileCookies(profileId) {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = '🔍 重新读取 Cookie';
+      btn.textContent = '重新读取 Cookie';
     }
   }
 }
@@ -532,11 +532,11 @@ function renderProxyComboMenuItems(filterText = '') {
       `;
     }),
     filtered.length === 0
-      ? `<div style="padding:7px 9px;font-size:11.2px;color:var(--text-muted);">${nodes.length ? '未匹配代理池节点，按当前输入作为独立代理地址使用' : '代理池为空，可直接输入代理地址或点击下方管理代理池'}</div>`
+      ? `<div style="padding:7px 9px;font-size:var(--fs-xs);color:var(--text-muted);">${nodes.length ? '未匹配代理池节点，按当前输入作为独立代理地址使用' : '代理池为空，可直接输入代理地址或点击下方管理代理池'}</div>`
       : '',
     `<div class="proxy-combo-foot">
        <button type="button" class="proxy-combo-item" onclick="closeProxyComboMenu();closeModal('profileModal').then(()=>openPluginWorkbench('proxy-pool'))">
-         <span class="proxy-combo-item-left"><span style="color:var(--accent-text);font-weight:600;">🌐 打开「代理配置与巡检」管理代理池 →</span></span>
+         <span class="proxy-combo-item-left"><span style="color:var(--accent-text);font-weight:600;"><svg class="i"><use href="#i-globe"/></svg>打开「代理配置与巡检」管理代理池 →</span></span>
        </button>
      </div>`,
   ].join('');

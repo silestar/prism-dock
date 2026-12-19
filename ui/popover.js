@@ -68,7 +68,7 @@ function renderSwitcherPopover(data) {
   const relayEl = document.getElementById('popRelay');
 
   const list = Array.isArray(data.embedded_profiles) ? [...data.embedded_profiles] : [];
-  badgeEl.textContent = '⚡ 秒切';
+  badgeEl.textContent = '秒切';
   badgeEl.style.color = 'var(--accent-text)';
   badgeEl.style.borderColor = 'var(--accent-border)';
   badgeEl.style.background = 'var(--accent-soft)';
@@ -95,7 +95,7 @@ function renderSwitcherPopover(data) {
             const stateHint = p.active
               ? '<span class="pop-sw-cur">当前</span>'
               : p.suspended
-                ? '<span class="pop-sw-sub">💤</span>'
+                ? '<span class="pop-sw-sub" title="已休眠">休眠</span>'
                 : p.running
                   ? '<span class="pop-sw-sub">●</span>'
                   : '';

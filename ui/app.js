@@ -521,7 +521,7 @@ function renderCardSlotHtml(p) {
     return `
       <div class="ov-missing-box" onclick="event.stopPropagation()">
         <div>未安装应用插件「<b>${escapeHtml(p.app_id)}</b>」</div>
-        <div style="color:var(--text-3);font-size:11px;">已有配置与本地沙箱完整保留，仍可用通用模式打开。</div>
+        <div style="color:var(--text-3);font-size:var(--fs-xs);">已有配置与本地沙箱完整保留，仍可用通用模式打开。</div>
       </div>
     `;
   }
@@ -859,7 +859,7 @@ function renderHeaderStatus() {
   const topPluginUpBtn = document.getElementById('btnPluginUpdateBadge');
   if (topPluginUpBtn) {
     topPluginUpBtn.style.display = pluginUpdates > 0 ? 'inline-flex' : 'none';
-    topPluginUpBtn.textContent = `🧩 ${pluginUpdates} 个插件可更新`;
+    topPluginUpBtn.textContent = `${pluginUpdates} 个插件可更新`;
   }
 
   const hasAppUpdate = Boolean(state.updater?.has_update);
@@ -1011,17 +1011,40 @@ function renderSidebar() {
       })),
       { id: 'GLOBAL', label: '通用网页' },
     ];
-    filterRow.innerHTML = chips
+    // P2: one filter system. Status/app chips and tag chips both live here; the
+    // overview no longer has its own tag bar (card tags still toggle the same filter).
+    const tagCounts = new Map();
+    for (const p of state.profiles) {
+      for (const rawTag of p.tags || []) {
+        const t = String(rawTag || '').trim();
+        if (t) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+      }
+    }
+    const tagChips = [...tagCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
       .map(
-        (c) => `
+        ([t, cnt]) => `
+          <button
+            type="button"
+            class="chip chip-tag ${state.tagFilter === t ? 'active' : ''}"
+            onclick="setTagFilter('${escapeHtml(t)}')"
+            title="按标签筛选（再次点击取消）"
+          >#${escapeHtml(t)} <span class="chip-cnt">${cnt}</span></button>
+        `
+      )
+      .join('');
+    filterRow.innerHTML =
+      chips
+        .map(
+          (c) => `
           <button
             type="button"
             class="chip ${state.appFilter === c.id ? 'active' : ''}"
             onclick="setAppFilter('${escapeHtml(c.id)}')"
           >${escapeHtml(c.label)}</button>
         `
-      )
-      .join('');
+        )
+        .join('') + (tagChips ? `<span class="filter-sep"></span>${tagChips}` : '');
   }
 
   // Attention banner
@@ -1175,7 +1198,7 @@ function promptBatchTag() {
       if (t && !allTags.includes(t)) allTags.push(t);
     }
   }
-  document.getElementById('batchPromptTitle').textContent = `🏷 批量设置分组标签（已选 ${n} 个）`;
+  document.getElementById('batchPromptTitle').textContent = `批量设置分组标签（已选 ${n} 个）`;
   document.getElementById('batchPromptBody').innerHTML = `
     <div class="form-field">
       <label>标签名称（输入新标签或点击下方现有标签快速填入）</label>
@@ -1222,7 +1245,7 @@ function promptBatchRelay() {
         `<option value="${escapeHtml(nd.id)}">${escapeHtml(nd.name)} (${escapeHtml(nd.url)})</option>`
     ),
   ].join('');
-  document.getElementById('batchPromptTitle').textContent = `🌐 批量更换代理出口（已选 ${n} 个）`;
+  document.getElementById('batchPromptTitle').textContent = `批量更换代理出口（已选 ${n} 个）`;
   document.getElementById('batchPromptBody').innerHTML = `
     <div class="form-field">
       <label>选择代理池节点</label>
@@ -1320,39 +1343,20 @@ function renderOverviewWorkspace() {
         <p style="max-width:440px;color:var(--text-2);font-size:var(--fs-sm);line-height:1.65;">
           点击上方 <b>+ 新建身份</b> 即可创建全隔离多账号容器；也可在左侧「插件」中心一键安装网站适配或效率增强插件。
         </p>
-        <button type="button" class="btn btn-primary btn-lg" onclick="openProfileModal()">➕ 新建第一个隔离身份</button>
+        <button type="button" class="btn btn-primary btn-lg" onclick="openProfileModal()"><svg class="i"><use href="#i-plus"/></svg>新建第一个隔离身份</button>
       </div>
     `;
     renderBatchBar();
     return;
   }
 
-  const tagBarHtml =
-    allTags.length > 0
-      ? `
-      <div class="overview-tag-bar">
-        <span class="overview-tag-label">🏷 标签筛选：</span>
-        <button type="button" class="ov-tag-chip ${state.tagFilter === 'ALL' ? 'active' : ''}" onclick="setTagFilter('ALL')">
-          全部 <span class="ov-tag-cnt">${state.profiles.length}</span>
-        </button>
-        ${allTags
-          .map(
-            ([t, cnt]) => `
-            <button type="button" class="ov-tag-chip ${state.tagFilter === t ? 'active' : ''}" onclick="setTagFilter('${escapeHtml(t)}')">
-              #${escapeHtml(t)} <span class="ov-tag-cnt">${cnt}</span>
-            </button>
-          `
-          )
-          .join('')}
-      </div>
-    `
-      : '';
+  const tagBarHtml = ''; // P2: tag filtering moved into the sidebar filter row
 
   if (filtered.length === 0) {
     body.innerHTML = `
       ${tagBarHtml}
       <div class="empty-state" style="padding:48px 20px;">
-        <div style="font-size:26px;">🔍</div>
+        <div><svg class="i" style="width:26px;height:26px;opacity:.5;"><use href="#i-search"/></svg></div>
         <div style="font-size:var(--fs-md);font-weight:600;">当前筛选条件下暂无匹配身份</div>
         <button type="button" class="btn btn-sm" onclick="resetOverviewFilters()">重置所有筛选</button>
       </div>
@@ -1426,12 +1430,12 @@ function renderOverviewWorkspace() {
               >
                 <svg class="i" style="width:12px;height:12px;"><use href="#i-check"/></svg>
               </button>
-              <div class="id-av" style="width:30px;height:30px;border-radius:8px;font-size:11.5px;background:${avBg}">
+              <div class="id-av" style="width:30px;height:30px;border-radius:8px;font-size:var(--fs-xs);background:${avBg}">
                 ${escapeHtml(avTxt)}
                 <span class="id-st ${p.running ? 'on' : needsAttn ? 'warn' : ''}"></span>
               </div>
               <div style="min-width:0;">
-                <div class="ov-card-name">${escapeHtml(p.name)} ${pinned ? '<span style="color:var(--accent-text);font-size:11px;">★</span>' : ''}</div>
+                <div class="ov-card-name">${escapeHtml(p.name)} ${pinned ? '<span style="color:var(--accent-text);font-size:var(--fs-xs);">★</span>' : ''}</div>
                 <div class="ov-card-sub">${escapeHtml(p.email || relayText)}</div>
               </div>
             </div>
@@ -1511,7 +1515,7 @@ function renderPluginDetailSections(p) {
     .map((sec) => {
       let rightMeta = '';
       if (sec.workbench_plugin_id) {
-        rightMeta = `<button type="button" style="font-size:11px;color:var(--accent-text);" onclick="openPluginWorkbench('${escapeHtml(sec.workbench_plugin_id)}')">${escapeHtml(sec.workbench_label || '管理 →')}</button>`;
+        rightMeta = `<button type="button" style="font-size:var(--fs-xs);color:var(--accent-text);" onclick="openPluginWorkbench('${escapeHtml(sec.workbench_plugin_id)}')">${escapeHtml(sec.workbench_label || '管理 →')}</button>`;
       } else if (sec.captured_at) {
         rightMeta = `<span>同步于 ${escapeHtml(formatLocalReset(sec.captured_at, 'datetime'))}</span>`;
       } else if (sec.badge || sec.right_badge) {
@@ -1553,7 +1557,7 @@ function renderPluginDetailSections(p) {
                 <div class="quota-bar-track" style="height:7px;">
                   <div class="quota-bar-fill ${tone}" style="width:${pct}%"></div>
                 </div>
-                ${exactLine ? `<div class="stat-val" style="font-size:11.6px;">${escapeHtml(exactLine)}</div>` : ''}
+                ${exactLine ? `<div class="stat-val" style="font-size:var(--fs-xs);">${escapeHtml(exactLine)}</div>` : ''}
                 ${subLine ? `<div class="stat-sub">${escapeHtml(subLine)}</div>` : ''}
               </div>
             `;
@@ -1631,7 +1635,7 @@ function renderWorkspace() {
 
   topbar.innerHTML = `
     <div class="ws-left">
-      <div class="id-av" style="width:28px;height:28px;border-radius:7px;font-size:11px;background:${avBg}">
+      <div class="id-av" style="width:28px;height:28px;border-radius:7px;font-size:var(--fs-xs);background:${avBg}">
         ${escapeHtml(avTxt)}
       </div>
       <strong class="ws-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</strong>
@@ -1686,7 +1690,7 @@ function renderWorkspace() {
     ? `
       <div class="notice-bar warn" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <span>⚠ 未安装应用插件「<b>${escapeHtml(p.app_id)}</b>」，但您的登录态、隔离目录与代理配置完整保留，仍可通用模式正常访问。</span>
-        <button type="button" class="btn btn-xs btn-primary" onclick="openPluginCenterToStore('${escapeHtml(p.app_id)}')">📦 去在线商店安装</button>
+        <button type="button" class="btn btn-xs btn-primary" onclick="openPluginCenterToStore('${escapeHtml(p.app_id)}')"><svg class="i"><use href="#i-download"/></svg>去在线商店安装</button>
       </div>
     `
     : '';
@@ -1724,7 +1728,7 @@ function renderWorkspace() {
         <div class="launch-title">${escapeHtml(p.name)} · 内置容器运行中</div>
         <div class="launch-sub">独立 WebView2 Cookie 与指纹容器已激活 · 支持秒切与静默休眠</div>
         <div class="launch-cta-row">
-          <button type="button" class="btn btn-primary btn-lg" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">⚡ 切入实时内置窗口</button>
+          <button type="button" class="btn btn-primary btn-lg" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-zap"/></svg>切入实时内置窗口</button>
           <button type="button" class="btn btn-lg" onclick="refreshPanels(true)">↻ 同步插件状态</button>
           <button type="button" class="btn btn-danger btn-lg" onclick="closeEmbeddedProfile('${escapeHtml(p.id)}')">关闭会话</button>
         </div>
@@ -1741,9 +1745,9 @@ function renderWorkspace() {
         <div class="launch-title">${escapeHtml(p.name)} · 独立浏览器运行中</div>
         <div class="launch-sub">已通过独立 C++ 防指纹 Chromium 进程隔离运行（启动页：${escapeHtml(startUrlsList.join(', '))}）</div>
         <div class="launch-cta-row">
-          <button type="button" class="btn btn-green btn-lg" onclick="focusProfile('${escapeHtml(p.id)}')">🎯 置顶并右半屏贴齐</button>
+          <button type="button" class="btn btn-green btn-lg" onclick="focusProfile('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-focus"/></svg>置顶并右半屏贴齐</button>
           <button type="button" class="btn btn-lg" onclick="openProfileModal('${escapeHtml(p.id)}')">编辑配置</button>
-          <button type="button" class="btn btn-danger btn-lg" onclick="closeProfile('${escapeHtml(p.id)}')">⏹ 关闭浏览器进程</button>
+          <button type="button" class="btn btn-danger btn-lg" onclick="closeProfile('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-stop"/></svg>关闭浏览器进程</button>
         </div>
       </div>
     `;
@@ -1759,7 +1763,9 @@ function renderWorkspace() {
     <div class="section-card">
       <div class="section-title">
         <span>隔离容器与存储状态</span>
-        <span class="meta-tag">${escapeHtml(p.id)}</span>
+        <span class="id-info-hint" title="身份 ID：${escapeHtml(p.id)}（点击复制）" onclick="navigator.clipboard?.writeText('${escapeHtml(p.id)}').then(() => toast('已复制身份 ID'))">
+          <svg class="i"><use href="#i-info"/></svg>
+        </span>
       </div>
       <div class="info-grid">
         <div class="stat-box">
@@ -1769,7 +1775,7 @@ function renderWorkspace() {
         </div>
         <div class="stat-box">
           <div class="stat-label">独立数据目录</div>
-          <div class="stat-val" style="font-size:11px;">${escapeHtml(p.user_data_dir || '—')}</div>
+          <div class="stat-val" style="font-size:var(--fs-xs);">${escapeHtml(p.user_data_dir || '首次启动后创建')}</div>
           <div class="stat-sub">语言：${escapeHtml(p.lang || 'en-US')} · 种子：#${escapeHtml(String(p.fingerprint_seed || ''))}</div>
         </div>
         <div class="stat-box">
@@ -1777,7 +1783,7 @@ function renderWorkspace() {
           <div class="stat-val">${Number(storage.reclaimable_mb || 0).toFixed(2)} MB</div>
           <div class="stat-sub" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
             <span>Cookie 100% 免疫</span>
-            <button type="button" class="btn btn-xs" onclick="pruneProfileCache('${escapeHtml(p.id)}')">🧹 瘦身缓存</button>
+            <button type="button" class="btn btn-xs" onclick="pruneProfileCache('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-trash"/></svg>瘦身缓存</button>
           </div>
         </div>
       </div>
@@ -1818,7 +1824,7 @@ function renderProfileInspector() {
   host.innerHTML = `
     <div class="dbox">
       <div class="dbox-head">
-        <span>🌐 网络出口</span>
+        <span><svg class="i"><use href="#i-globe"/></svg>网络出口</span>
         <span class="meta-tag ${p.running ? 'ok' : ''}">${p.running ? '活跃' : '离线'}</span>
       </div>
       <div class="kvr"><span>代理方案</span><b>${escapeHtml(relayDesc)}</b></div>
@@ -1829,7 +1835,7 @@ function renderProfileInspector() {
 
     <div class="dbox">
       <div class="dbox-head">
-        <span>📦 隔离存储与指纹</span>
+        <span><svg class="i"><use href="#i-download"/></svg>隔离存储与指纹</span>
         <span class="meta-tag">${escapeHtml(getEngineLabel(p.engine_id))}</span>
       </div>
       <div class="kvr"><span>绑定类型</span><b>${escapeHtml(p.app_id || '通用网页')}</b></div>
@@ -1837,13 +1843,13 @@ function renderProfileInspector() {
       <div class="kvr"><span>指纹种子</span><b>#${escapeHtml(String(p.fingerprint_seed || ''))}</b></div>
       <div class="kvr"><span>可清理缓存</span><b>${Number(storage.reclaimable_mb || 0).toFixed(2)} MB</b></div>
       <div style="display:flex;gap:6px;margin-top:2px;">
-        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="pruneProfileCache('${escapeHtml(p.id)}')">🧹 清理缓存</button>
-        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="openProfileModal('${escapeHtml(p.id)}')">⚙ 配置</button>
+        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="pruneProfileCache('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-trash"/></svg>清理缓存</button>
+        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="openProfileModal('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-settings"/></svg>配置</button>
       </div>
     </div>
 
     <div class="dbox">
-      <div class="dbox-head"><span>🧩 插件视图</span></div>
+      <div class="dbox-head"><span><svg class="i"><use href="#i-puzzle"/></svg>插件视图</span></div>
       <div style="font-size:var(--fs-xs);color:var(--text-2);line-height:1.5;">
         当前已启用 <b>${state.panels.length}</b> 个适用插件面板，可点击「插件扩展」标签查看与执行快捷操作。
       </div>

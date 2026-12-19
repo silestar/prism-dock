@@ -48,6 +48,10 @@ jobs:
             Write-Host "Node.js not installed on runner; skipping JS syntax check."
           }
 
+      - name: UI spec guard (min font size, no emoji in controls)
+        shell: pwsh
+        run: python scripts/check_ui_spec.py
+
       - name: Open-source privacy & secret hygiene audit
         shell: pwsh
         run: |
