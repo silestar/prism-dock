@@ -403,15 +403,15 @@
 
     if (boxItems.length === 0) {
       const emptyHtml = `
-        <div class="section-title"><span>${multiTab ? '系统内置概览页' : '插件扩展就绪'}</span></div>
-        <div style="font-size:12px;color:var(--text-secondary);line-height:1.55;">
+        <div class="section-title"><span>${multiTab ? '概览' : '插件面板'}</span></div>
+        <div style="font-size:var(--fs-xs);color:var(--text-secondary);line-height:1.55;margin-bottom:10px;">
           ${
             multiTab
-              ? '所有轻量平铺型（<code>box</code> 模式）插件都会汇总展示在此主标签页；上方可切换各个独立插件专属标签页。'
-              : '当前身份未挂载额外扩展面板。<br/><br/>插件可自由声明 <code>drawer_entry</code> 自定义界面，并自主选择独立 <code>tab</code> 或平铺 <code>box</code> 模式。'
+              ? '已安装插件的小面板会汇总在这里，上方标签可切换到各插件的独立页面。'
+              : '这里会显示插件提供的面板。安装网站适配或效率插件后，相关信息会出现在这里。'
           }
         </div>
-        ${opts.onOpenPluginCenter ? '<button class="btn btn-sm" data-drawer-open-center="1">🧩 打开插件扩展中心</button>' : ''}
+        ${opts.onOpenPluginCenter ? '<button class="btn btn-sm" data-drawer-open-center="1">浏览插件中心</button>' : ''}
       `;
       if (!shell.emptyBoxEl) {
         const emptyBox = document.createElement('div');

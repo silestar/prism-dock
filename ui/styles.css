@@ -38,6 +38,8 @@
 
   --accent: #5b8cff;
   --accent-hover: #4a7bef;
+  /* P1-12: text on accent fills; dark ink keeps >= 4.5:1 on the light dark-mode blue */
+  --on-accent: #0b1220;
   --accent-2: #4a7bef;
   --accent-text: #9ec0ff;
   --accent-soft: rgba(91, 140, 255, 0.14);
@@ -100,6 +102,7 @@
 
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
+  --on-accent: #ffffff;
   --accent-2: #1d4ed8;
   --accent-text: #1d4ed8;
   --accent-soft: rgba(37, 99, 235, 0.10);
@@ -1172,7 +1175,7 @@ body.embedded-split .sidebar {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
@@ -2946,7 +2949,7 @@ body.drawer-page {
 .ov-card.checked .ov-card-ck {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .ov-card-name {
   font-size: var(--fs-md);
@@ -3785,4 +3788,17 @@ img,
   border-radius: var(--r-md);
   background: var(--bg-sub);
   border: 1px solid var(--border);
+}
+
+/* P1-7: on narrower windows the theme switch keeps its three one-click options as icons only,
+   and the kernel status pill collapses to its icon (full text stays in the tooltip). */
+@media (max-width: 1279px) {
+  .theme-switch .theme-opt-label {
+    display: none;
+  }
+}
+@media (max-width: 1099px) {
+  #engineStatusText {
+    display: none;
+  }
 }
