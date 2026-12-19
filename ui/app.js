@@ -404,16 +404,19 @@ function isFpKernelReady() {
 
 const FP_KERNEL_MISSING_TIP = '需先安装防指纹内核';
 
-function fpLaunchButtonsHtml(p, size, launchLabel) {
-  // P0-3: external fingerprint-chromium identities can't launch until the kernel is installed
+function fpLaunchButtonsHtml(p, size, launchLabel, opts = {}) {
+  // P0-3: external fingerprint-chromium identities can't launch until the kernel is installed.
+  // opts.compact: short labels for the workspace header; the full wording goes into the tooltip.
   const id = escapeHtml(p.id);
+  const fullLaunch = opts.fullLabel || launchLabel;
   if (isFpKernelReady()) {
-    return `<button type="button" class="btn btn-primary ${size}" onclick="launchProfile('${id}')">
+    return `<button type="button" class="btn btn-primary ${size}" onclick="launchProfile('${id}')" title="${fullLaunch}">
         <svg class="i"><use href="#i-play"/></svg><span>${launchLabel}</span>
       </button>`;
   }
-  return `<button type="button" class="btn btn-primary ${size}" onclick="openSettingsToEngine()">
-        <svg class="i"><use href="#i-download"/></svg><span>安装防指纹内核</span>
+  const installLabel = opts.compact ? '安装内核' : '安装防指纹内核';
+  return `<button type="button" class="btn btn-primary ${size}" onclick="openSettingsToEngine()" title="${FP_KERNEL_MISSING_TIP}，点击打开安装引导">
+        <svg class="i"><use href="#i-download"/></svg><span>${installLabel}</span>
       </button>
       <span class="btn-disabled-wrap" title="${FP_KERNEL_MISSING_TIP}">
         <button type="button" class="btn ${size}" disabled>${launchLabel}</button>
@@ -1616,16 +1619,26 @@ function renderWorkspace() {
         isEmb
           ? p.embedded_running
             ? `
-                <button type="button" class="btn btn-primary btn-sm" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">⚡ 切入内置窗口</button>
-                <button type="button" class="btn btn-danger btn-sm" onclick="closeEmbeddedProfile('${escapeHtml(p.id)}')">关闭</button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')" title="切入内置窗口">
+                  <svg class="i"><use href="#i-zap"/></svg><span>切入</span>
+                </button>
+                <button type="button" class="btn btn-danger btn-sm" onclick="closeEmbeddedProfile('${escapeHtml(p.id)}')" title="关闭内置会话">
+                  <svg class="i"><use href="#i-stop"/></svg><span>关闭</span>
+                </button>
               `
-            : `<button type="button" class="btn btn-primary btn-sm" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">▶ 启动并进入网页</button>`
+            : `<button type="button" class="btn btn-primary btn-sm" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')" title="启动会话并进入网页">
+                <svg class="i"><use href="#i-play"/></svg><span>启动</span>
+              </button>`
           : p.running
             ? `
-                <button type="button" class="btn btn-green btn-sm" onclick="focusProfile('${escapeHtml(p.id)}')">🎯 置顶贴齐</button>
-                <button type="button" class="btn btn-danger btn-sm" onclick="closeProfile('${escapeHtml(p.id)}')">⏹ 关闭</button>
+                <button type="button" class="btn btn-green btn-sm" onclick="focusProfile('${escapeHtml(p.id)}')" title="置顶并右半屏贴齐">
+                  <svg class="i"><use href="#i-focus"/></svg><span>置顶</span>
+                </button>
+                <button type="button" class="btn btn-danger btn-sm" onclick="closeProfile('${escapeHtml(p.id)}')" title="关闭浏览器进程">
+                  <svg class="i"><use href="#i-stop"/></svg><span>关闭</span>
+                </button>
               `
-            : fpLaunchButtonsHtml(p, 'btn-sm', '启动浏览器')
+            : fpLaunchButtonsHtml(p, 'btn-sm', '启动', { compact: true, fullLabel: '启动独立防指纹浏览器' })
       }
       <button type="button" class="btn btn-sm ws-secondary" onclick="duplicateProfile('${escapeHtml(p.id)}')" title="以此档案为模板复制创建新身份">
         <svg class="i"><use href="#i-copy"/></svg><span>复制</span>
