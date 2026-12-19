@@ -1079,13 +1079,31 @@ body.embedded-split .sidebar {
 .btn-disabled-wrap > .btn {
   pointer-events: none;
 }
-/* P0-2: below 1200px secondary header actions collapse into the "more" menu */
-@media (max-width: 1199px) {
-  .ws-secondary {
+/* P0-2: the header reacts to its own width (rail/sidebar/drawer eat most of the
+   window), so use a container query instead of a viewport breakpoint. */
+#workspaceTopbar {
+  container-type: inline-size;
+  container-name: wstop;
+}
+#workspaceTopbar .ws-left {
+  overflow: hidden;
+}
+#workspaceTopbar .ws-name {
+  min-width: 3em;
+}
+@container wstop (max-width: 720px) {
+  #workspaceTopbar .ws-secondary {
     display: none;
   }
-  .ws-more-btn {
+  #workspaceTopbar .ws-more-btn {
     display: inline-flex;
+  }
+}
+@container wstop (max-width: 520px) {
+  #workspaceTopbar .ws-addr-pill,
+  #workspaceTopbar .ws-left .app-pill,
+  #workspaceTopbar .btn-disabled-wrap {
+    display: none;
   }
 }
 
