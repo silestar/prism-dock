@@ -352,10 +352,12 @@ code {
   border: 1px solid var(--green-border);
   white-space: nowrap;
 }
-.engine-status-pill.err {
-  background: var(--red-soft);
-  color: var(--red);
-  border-color: var(--red-border);
+/* P1-8: missing kernel is "needs attention" (amber), not "danger" (red) */
+.engine-status-pill.warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: var(--amber-border);
+  cursor: pointer;
 }
 
 .strip-right {
@@ -759,6 +761,11 @@ body.embedded-split .sidebar {
 .id-row.selected {
   background: var(--bg-active);
   border-color: var(--accent-border);
+}
+.id-row.ctx-target,
+.ov-card.ctx-target {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .id-row-top {
   display: flex;

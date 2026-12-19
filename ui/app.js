@@ -102,13 +102,44 @@ function avatarColor(str) {
 }
 
 function avatarLetters(name) {
+  // P1-5: one glyph for CJK names (two don't fit a 28-34px tile); up to two initials for Latin names
   const clean = String(name || 'PD').trim();
   if (!clean) return 'PD';
+  const first = Array.from(clean)[0];
+  if (/[^\x00-\x7F]/.test(first)) return first;
   const ascii = clean.match(/[A-Za-z0-9]+/g);
   if (ascii && ascii.length >= 2) {
     return (ascii[0][0] + ascii[1][0]).toUpperCase();
   }
   return clean.slice(0, 2).toUpperCase();
+}
+
+function profileAvatarColor(p) {
+  // P1-5: color per identity (not per app) so two similar names stay distinguishable
+  return avatarColor(p?.id || p?.name);
+}
+
+function formatRelativeTime(iso) {
+  if (!iso) return '';
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  const sec = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (sec < 60) return '刚刚';
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min} 分钟前`;
+  const hr = Math.round(min / 60);
+  if (hr < 24) return `${hr} 小时前`;
+  const day = Math.round(hr / 24);
+  if (day < 30) return `${day} 天前`;
+  return new Date(t).toLocaleDateString();
+}
+
+function profileSubtitle(p) {
+  // P1-2: "exit · last used"; direct connections show only the time
+  if (p.email) return p.email;
+  const used = p.running ? '运行中' : formatRelativeTime(p.last_launched_at) || '未使用过';
+  const hasRelay = Boolean(p.custom_proxy || p.relay_id);
+  return hasRelay ? `${getProfileRelayLabel(p)} · ${used}` : used;
 }
 
 // ---------------- Theme Engine ----------------
@@ -307,6 +338,7 @@ function closeBackdrop(ev, id) {
 
 function dismissContextMenus() {
   document.getElementById('profileCtxMenu')?.classList.remove('open');
+  document.querySelectorAll('.ctx-target').forEach((el) => el.classList.remove('ctx-target'));
 }
 
 // ---------------- Presentation & Data Helpers ----------------
@@ -356,14 +388,11 @@ function usedToneClass(usedPct) {
 function appPill(appId, opts = {}) {
   const key = String(appId || '').trim().toLowerCase();
   if (!key) {
-    if (opts.forEmbedded) {
-      const host = shortHostFromUrl(opts.homeUrl);
-      return `<span class="app-pill app-web" title="${escapeHtml(opts.homeUrl || '通用网站容器')}">🌐 ${escapeHtml(host || '通用网站')}</span>`;
-    }
-    return '<span class="app-pill app-global">通用</span>';
+    // P1-3: only identities bound to a concrete app plugin get an app pill
+    return '';
   }
   if (key === 'global') {
-    return '<span class="app-pill app-global">通用</span>';
+    return '';
   }
   const meta = getAppMeta(key);
   if (meta) {
@@ -765,12 +794,12 @@ function renderHeaderStatus() {
 
   if (pill && pillTxt) {
     if (fp && fp.available) {
-      pill.classList.remove('err');
+      pill.classList.remove('warn');
       pill.title = `已绑定独立防指纹浏览器 (${fp.source || '已就绪'})`;
       pillTxt.textContent = '防指纹内核就绪';
       pill.onclick = () => openSettingsToEngine();
     } else {
-      pill.classList.add('err');
+      pill.classList.add('warn');
       pill.title = '未检测到防指纹浏览器，点击前往设置一键安装（内置单窗仍可正常使用）';
       pillTxt.textContent = '防指纹内核未安装';
       pill.onclick = () => openSettingsToEngine();
@@ -902,14 +931,14 @@ function renderSidebarRow(p, shortcutIndex) {
   const sel = p.id === state.selectedProfileId;
   const pinned = state.pinnedProfileIds.includes(p.id);
   const needsAttn = profileNeedsAttention(p);
-  const avBg = avatarColor(p.app_id || p.name);
+  const avBg = profileAvatarColor(p);
   const avTxt = avatarLetters(p.name);
   const stCls = p.running ? 'on' : needsAttn ? 'warn' : '';
 
   const netLabel = getProfileRelayLabel(p);
   const badge = getProfileBadges(p)[0] || null;
   const rightStatus = p.running
-    ? `<span class="id-pill run">${p.embedded_running ? '内置' : '运行'}</span>`
+    ? `<span class="id-pill run">运行中</span>`
     : badge
       ? `<span class="id-pill ${badge.tone === 'danger' ? 'danger' : 'warn'}">${escapeHtml(badge.text)}</span>`
       : needsAttn
@@ -917,29 +946,24 @@ function renderSidebarRow(p, shortcutIndex) {
         : '';
   const kbdHtml =
     shortcutIndex >= 1 && shortcutIndex <= 9
-      ? `<span class="id-kbd">^${shortcutIndex}</span>`
+      ? `<span class="id-kbd" title="Ctrl+${shortcutIndex} 切换">Ctrl+${shortcutIndex}</span>`
       : '';
 
   const detailHtml = sel
     ? `
       <div class="id-row-detail" onclick="event.stopPropagation()">
         <div class="id-detail-meta">
-          <span>${p.app_id ? escapeHtml(p.app_id.toUpperCase()) : '通用网页'} · ${escapeHtml(netLabel)}</span>
-          <span>${Number(p.storage?.reclaimable_mb || 0).toFixed(1)} MB</span>
+          <span>${p.app_id ? `${escapeHtml(p.app_id.toUpperCase())} · ` : ''}${escapeHtml(netLabel)}</span>
+          ${Number(p.storage?.reclaimable_mb || 0) > 0 ? `<span>${Number(p.storage.reclaimable_mb).toFixed(1)} MB</span>` : ''}
         </div>
         <div class="id-detail-actions">
-          ${
-            p.engine_id === 'webview2-embedded'
-              ? p.embedded_running
-                ? `<button type="button" class="btn btn-xs btn-primary" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">切入窗口</button>
-                   <button type="button" class="btn btn-xs btn-danger" onclick="closeEmbeddedProfile('${escapeHtml(p.id)}')">关闭</button>`
-                : `<button type="button" class="btn btn-xs btn-primary" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')">启动会话</button>`
-              : p.running
-                ? `<button type="button" class="btn btn-xs btn-green" onclick="focusProfile('${escapeHtml(p.id)}')">置顶</button>
-                   <button type="button" class="btn btn-xs btn-danger" onclick="closeProfile('${escapeHtml(p.id)}')">关闭</button>`
-                : fpLaunchButtonsHtml(p, 'btn-xs', '启动')
-          }
-          <button type="button" class="btn btn-xs" onclick="openProfileModal('${escapeHtml(p.id)}')">配置</button>
+          <!-- P1-1: launch / switch / close live in the workspace (header + launch card); the row only edits -->
+          <button type="button" class="btn btn-xs" onclick="openProfileModal('${escapeHtml(p.id)}')">
+            <svg class="i"><use href="#i-edit"/></svg><span>编辑</span>
+          </button>
+          <button type="button" class="btn btn-xs" onclick="openProfileContextMenu(event, '${escapeHtml(p.id)}')" title="更多操作">
+            <svg class="i"><use href="#i-more"/></svg><span>更多</span>
+          </button>
         </div>
       </div>
     `
@@ -962,7 +986,7 @@ function renderSidebarRow(p, shortcutIndex) {
             <span class="id-name">${escapeHtml(p.name)}</span>
             ${pinned ? '<span class="id-pin-mark" title="已置顶">★</span>' : ''}
           </div>
-          <div class="id-sub">${escapeHtml(p.email || netLabel)}</div>
+          <div class="id-sub">${escapeHtml(profileSubtitle(p))}</div>
         </div>
         <div class="id-right">
           ${rightStatus}
@@ -1343,7 +1367,7 @@ function renderOverviewWorkspace() {
       const checked = state.selectedBatchIds.has(p.id);
       const pinned = state.pinnedProfileIds.includes(p.id);
       const needsAttn = profileNeedsAttention(p);
-      const avBg = avatarColor(p.app_id || p.name);
+      const avBg = profileAvatarColor(p);
       const avTxt = avatarLetters(p.name);
       const mb = Number(p.storage?.reclaimable_mb || 0).toFixed(1);
       const relayText = getProfileRelayLabel(p);
@@ -1388,6 +1412,7 @@ function renderOverviewWorkspace() {
       return `
         <div
           class="ov-card ${p.running ? 'is-running' : ''} ${checked ? 'checked' : ''}"
+          data-profile-id="${escapeHtml(p.id)}"
           onclick="selectProfile('${escapeHtml(p.id)}')"
           oncontextmenu="openProfileContextMenu(event, '${escapeHtml(p.id)}')"
         >
@@ -1410,7 +1435,7 @@ function renderOverviewWorkspace() {
                 <div class="ov-card-sub">${escapeHtml(p.email || relayText)}</div>
               </div>
             </div>
-            <span class="ov-card-size">${mb} MB</span>
+            ${Number(mb) > 0 ? `<span class="ov-card-size">${mb} MB</span>` : ''}
           </div>
 
           <div class="ov-card-meta">
@@ -1425,8 +1450,10 @@ function renderOverviewWorkspace() {
           <div class="ov-card-foot">
             <div class="ov-card-foot-left">${actionHtml}</div>
             <div class="ov-card-foot-right">
-              <button type="button" class="btn btn-xs" onclick="event.stopPropagation(); openProfileModal('${escapeHtml(p.id)}')">编辑</button>
-              <button type="button" class="btn btn-xs" onclick="event.stopPropagation(); selectProfile('${escapeHtml(p.id)}')">详情 →</button>
+              <!-- P1-10: click the card for details; edit / copy / delete live in the More menu -->
+              <button type="button" class="icon-btn" onclick="openProfileContextMenu(event, '${escapeHtml(p.id)}')" title="更多操作">
+                <svg class="i"><use href="#i-more"/></svg>
+              </button>
             </div>
           </div>
         </div>
@@ -1596,7 +1623,7 @@ function renderWorkspace() {
   const topbar = document.getElementById('workspaceTopbar');
   const body = document.getElementById('workspaceBody');
   const isEmb = p.engine_id === 'webview2-embedded';
-  const avBg = avatarColor(p.app_id || p.name);
+  const avBg = profileAvatarColor(p);
   const avTxt = avatarLetters(p.name);
   const targetUrl =
     p.app_plugin?.home_url || p.home_url || (p.start_urls && p.start_urls[0]) || '通用隔离浏览器会话';
@@ -1994,6 +2021,11 @@ function openProfileContextMenu(ev, profileId) {
   const p = state.profiles.find((x) => x.id === profileId);
   const menu = document.getElementById('profileCtxMenu');
   if (!p || !menu) return;
+  // P1-11: mark which identity the menu acts on
+  document.querySelectorAll('.ctx-target').forEach((el) => el.classList.remove('ctx-target'));
+  document
+    .querySelectorAll(`[data-profile-id="${CSS.escape(p.id)}"]`)
+    .forEach((el) => el.classList.add('ctx-target'));
   const isEmb = p.engine_id === 'webview2-embedded';
   const pinned = state.pinnedProfileIds.includes(p.id);
   const needsKernel = !isEmb && !p.running && !isFpKernelReady();
