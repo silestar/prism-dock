@@ -618,7 +618,9 @@ class TestPrismDockCoreM1(unittest.TestCase):
         # Stored record must never contain plaintext PIN
         stored = self.db.get_setting(PIN_SETTING_KEY)
         self.assertIsInstance(stored, dict)
-        self.assertNotIn("2580", json.dumps(stored))
+        # Compare whole values: a random hex salt/hash can contain "2580" by chance
+        self.assertNotIn("2580", [str(v) for v in stored.values()])
+        self.assertNotIn("pin", {k.lower() for k in stored})
 
         # Fresh instance starts locked when PIN is enabled
         fresh = PinLockManager(self.db)
