@@ -1091,8 +1091,37 @@ body.embedded-split .sidebar {
 #workspaceTopbar .ws-name {
   min-width: 3em;
 }
+#workspaceTopbar .ws-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--fs-md);
+  font-weight: 700;
+}
+#workspaceTopbar .ws-title-text {
+  min-width: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#workspaceTopbar .topbar-actions {
+  min-width: 0;
+}
+#workspaceTopbar .overview-sort-select {
+  min-width: 0;
+  max-width: 180px;
+  text-overflow: ellipsis;
+}
 @container wstop (max-width: 720px) {
-  #workspaceTopbar .ws-secondary {
+  #workspaceTopbar .ws-secondary,
+  #workspaceTopbar .ws-meta-inline {
+    display: none;
+  }
+  #workspaceTopbar .overview-sort-select {
+    max-width: 128px;
+  }
+  #workspaceTopbar .ws-refresh-btn > span {
     display: none;
   }
   #workspaceTopbar .ws-more-btn {

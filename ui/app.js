@@ -1267,10 +1267,10 @@ function renderOverviewWorkspace() {
 
   topbar.innerHTML = `
     <div class="ws-left">
-      <div class="active-identity-row1" style="font-size:var(--fs-md);font-weight:700;">
-        <svg class="i" style="color:var(--accent);"><use href="#i-grid"/></svg>
-        <span>${escapeHtml(scopeLabel)}</span>
-        <span class="meta-tag">${filtered.length} / ${state.profiles.length}</span>
+      <div class="active-identity-row1 ws-title">
+        <svg class="i" style="color:var(--accent);flex:none;"><use href="#i-grid"/></svg>
+        <span class="ws-title-text" title="${escapeHtml(scopeLabel)}">${escapeHtml(scopeLabel)}</span>
+        <span class="meta-tag" style="flex:none;">${filtered.length} / ${state.profiles.length}</span>
       </div>
       <span class="ws-meta-inline">卡片左上角勾选可批量启动、停止、改标签或换代理</span>
     </div>
@@ -1282,7 +1282,7 @@ function renderOverviewWorkspace() {
         <option value="size_desc" ${state.overviewSort === 'size_desc' ? 'selected' : ''}>缓存占用由高到低</option>
         <option value="name_asc" ${state.overviewSort === 'name_asc' ? 'selected' : ''}>名称 A-Z</option>
       </select>
-      <button type="button" class="btn btn-sm" onclick="refreshBootstrap(false)">
+      <button type="button" class="btn btn-sm ws-refresh-btn" onclick="refreshBootstrap(false)" title="刷新">
         <svg class="i"><use href="#i-refresh"/></svg><span>刷新</span>
       </button>
     </div>
