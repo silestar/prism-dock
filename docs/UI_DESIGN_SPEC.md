@@ -141,3 +141,9 @@
 6. **双作用域右侧抽屉接入（`drawer_scopes` / `overview_drawer` / `profile_drawer`）**：
    - 底座向 `/api/plugins/panels` 与插件 iframe 明确传递当前视口作用域 `view_scope`（`overview` 或 `profile`）。
    - 插件可在 `manifest.json`（或动态 `get_panel_state()` 返回值）声明 `drawer_scopes: ["overview"]`、`["profile"]` 或 `["overview", "profile"]`（默认双支持），并可分别通过 `overview_drawer` 与 `profile_drawer`（`entry` / `mode` / `label` / `icon` / `height`）提供总览态聚合看板与单身份态专属面板。
+
+7. **内置顶栏状态胶囊（`topbar_status`）尺寸契约**：
+   - 胶囊文字 `pill_text` 由插件的 `meters[].short_value` 拼接，底座**最多取前 2 个**（`TOPBAR_PILL_MAX_METERS`），其余指标只在悬停弹出的额度卡片中展示。
+   - 每个 `short_value` 建议 ≤ 8 个字符（如 `5h 82%`、`余 1.2k`），不要放完整句子、单位说明或时间戳；完整信息放 `value_text` / `detail`，由悬停卡片展示。
+   - 底座渲染：胶囊最大宽度 220px，文字超出以省略号截断，圆点与进度条不压缩；胶囊永远不会盖住右侧操作按钮。
+   - 顶栏中部宽度不足时的收缩顺序：中部 ≤ 620px 时隐藏出口/时区小标签 → 身份名截断（至少保留 3 个字宽）→ 胶囊文字截断 → 中部 ≤ 380px 时隐藏进度条；顶栏 < 860px 时右侧「复制链接 / 插件抽屉 / 管理台 / 关闭」只显示图标（tooltip 保留完整说明）。

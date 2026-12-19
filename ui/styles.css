@@ -2020,7 +2020,22 @@ body.topbar-page {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   color: var(--text-secondary);
-  flex-shrink: 0;
+  /* Plugin pill contract (spec 5.7): bounded width, text ellipsizes, never overlaps the right actions */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+#tbQuotaText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.emb-quota-dot,
+.emb-quota-track {
+  flex: none;
 }
 .emb-quota-pill.tone-ok {
   background: var(--green-soft);
@@ -3874,4 +3889,42 @@ body.dock-mode .theme-switch {
 .id-sub-time {
   flex: none;
   white-space: nowrap;
+}
+
+/* Embedded topbar shrink order (spec 5.7): relay chip first, then the profile
+   name, then the plugin pill; the right-hand actions never move. */
+.emb-center {
+  container-type: inline-size;
+  container-name: embcenter;
+  overflow: hidden;
+}
+.emb-switcher-btn {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+.emb-switcher-btn > .emb-app-badge,
+.emb-switcher-btn > .emb-switch-caret {
+  flex: none;
+}
+.emb-profile-name {
+  min-width: 3em;
+}
+.emb-relay-chip {
+  flex: 0 100 auto;
+  min-width: 0;
+}
+@container embcenter (max-width: 620px) {
+  .emb-relay-chip {
+    display: none !important;
+  }
+}
+@container embcenter (max-width: 380px) {
+  .emb-quota-track {
+    display: none !important;
+  }
+}
+@media (max-width: 860px) {
+  body.topbar-page .emb-action-btn > span {
+    display: none;
+  }
 }

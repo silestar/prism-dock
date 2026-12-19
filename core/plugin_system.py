@@ -20,6 +20,9 @@ from core.database import PrismDatabase
 from core.paths import PrismPaths
 from core.secrets_store import ScopedSecretsProxy, SecretsVault
 
+# Embedded topbar status pill: how many meters its text may join (spec section 5.7)
+TOPBAR_PILL_MAX_METERS = 2
+
 
 def _tone_for_used_pct(used_pct: float | int | None) -> str:
     if used_pct is None:
@@ -226,7 +229,10 @@ class BasePlugin(ABC):
             "topbar_status": {
                 "visible": True,
                 "tone": _tone_for_used_pct(max_used),
-                "pill_text": " · ".join(str(x.get("short_value") or x.get("value_text") or "") for x in meters),
+                # Topbar pill shows at most the first two meters; the hover popover lists all of them
+                "pill_text": " · ".join(
+                    str(x.get("short_value") or x.get("value_text") or "") for x in meters[:TOPBAR_PILL_MAX_METERS]
+                ),
                 "primary_pct": primary_used,
                 "plan_name": plan_name,
                 "captured_at": snap.get("captured_at") or "",
