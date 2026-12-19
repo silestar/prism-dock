@@ -68,6 +68,8 @@ jobs:
             exit 1
           }
           Write-Host "Privacy & secret hygiene audit passed."
+          # git grep exits 1 when nothing matches; don't let that fail the step
+          exit 0
 
   build-and-release:
     name: Build Portable ZIP & Setup EXE
