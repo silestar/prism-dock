@@ -3827,3 +3827,51 @@ img,
     display: none;
   }
 }
+
+/* Narrow left pane (embedded split / dock mode, or high DPI where 316 device px
+   is only ~250 CSS px): keep the strip and the identity rows inside the pane. */
+body.embedded-split #btnReturnWorkbench > span,
+body.dock-mode #btnReturnWorkbench > span,
+body.embedded-split .id-kbd,
+body.dock-mode .id-kbd {
+  display: none;
+}
+body.embedded-split .title-strip,
+body.dock-mode .title-strip {
+  gap: 6px;
+  padding: 0 8px;
+}
+body.embedded-split .strip-left,
+body.dock-mode .strip-left,
+body.embedded-split .strip-right,
+body.dock-mode .strip-right {
+  min-width: 0;
+  gap: 6px;
+}
+body.embedded-split .theme-switch,
+body.dock-mode .theme-switch {
+  flex: none;
+}
+.id-detail-meta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 300px) {
+  body.embedded-split .brand-name,
+  body.dock-mode .brand-name {
+    display: none;
+  }
+}
+
+.id-sub-main {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.id-sub-time {
+  flex: none;
+  white-space: nowrap;
+}

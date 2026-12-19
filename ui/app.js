@@ -134,12 +134,17 @@ function formatRelativeTime(iso) {
   return new Date(t).toLocaleDateString();
 }
 
-function profileSubtitle(p) {
-  // P1-2: "exit · last used"; direct connections show only the time
-  if (p.email) return p.email;
-  const used = p.running ? '运行中' : formatRelativeTime(p.last_launched_at) || '未使用过';
+function profileSubtitleHtml(p) {
+  // P1-2: "<email or exit> · <last used>". The time never truncates; the left part does.
+  // Direct connections without an email show only the time. Running rows skip the time
+  // (the green 运行中 pill already says it).
   const hasRelay = Boolean(p.custom_proxy || p.relay_id);
-  return hasRelay ? `${getProfileRelayLabel(p)} · ${used}` : used;
+  const main = p.email || (hasRelay ? getProfileRelayLabel(p) : '');
+  const used = p.running ? '' : formatRelativeTime(p.last_launched_at) || '未使用过';
+  const parts = [];
+  if (main) parts.push(`<span class="id-sub-main">${escapeHtml(main)}</span>`);
+  if (used) parts.push(`<span class="id-sub-time">${main ? '· ' : ''}${escapeHtml(used)}</span>`);
+  return parts.join('');
 }
 
 // ---------------- Theme Engine ----------------
@@ -986,7 +991,7 @@ function renderSidebarRow(p, shortcutIndex) {
             <span class="id-name">${escapeHtml(p.name)}</span>
             ${pinned ? '<span class="id-pin-mark" title="已置顶">★</span>' : ''}
           </div>
-          <div class="id-sub">${escapeHtml(profileSubtitle(p))}</div>
+          <div class="id-sub">${profileSubtitleHtml(p)}</div>
         </div>
         <div class="id-right">
           ${rightStatus}
