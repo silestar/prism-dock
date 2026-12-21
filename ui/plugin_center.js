@@ -9,19 +9,62 @@ const STORE_CATEGORIES = [
 ];
 
 const PERMISSION_LABELS = {
-  'profiles:read': '读取本地身份档案列表与状态',
-  'profiles:write': '修改本地身份档案元数据（如标签、备注）',
-  'cookies:read': '读取该应用域名的隔离 Cookie（用于离线同步）',
-  'cookies:write': '向该应用身份写入隔离 Cookie（如 OAuth 登录）',
+  'profiles:read': '读取本地身份档案列表、状态与额度快照',
+  'profiles:write': '修改本地身份档案元数据（如名称、邮箱、标签、备注）',
+  'profiles:write_tags': '只修改身份档案的分组标签',
+  'cookies:read': '读取该插件声明域名下的待注入 Cookie',
+  'cookies:write': '向身份写入该插件声明域名下的 Cookie（如 OAuth 登录）',
   'network': '通过本机或代理通道发起外部 HTTP/HTTPS 网络请求',
   'secrets:scoped': '读写该插件独享的 DPAPI 加密凭据空间（跨插件隔离）',
   'quota:subscribe': '订阅所有账号的额度更新与异常状态广播',
-  'quota:write': '上报或记录该应用下的账号额度数据',
-  'proxy:read': '读取代理池节点列表与健康状态',
-  'proxy:write': '维护代理池节点与执行巡检测活',
+  'metrics:write': '上报或记录该应用下的账号额度与指标数据',
+  'quota:write': '上报或记录该应用下的账号额度与指标数据',
+  'relays:read': '读取代理节点列表与健康状态',
+  'relays:write': '维护代理节点、导入配置与执行巡检测活',
+  'proxy:read': '读取代理节点列表与健康状态',
+  'proxy:write': '维护代理节点、导入配置与执行巡检测活',
+  'filesystem:skills_dir': '读写本地 SKILL.md 技能库目录',
   'skills:read': '读取本地提示词技能库',
   'skills:write': '创建、编辑或删除本地提示词技能',
 };
+
+const API_AUDIT_LABELS = {
+  'db:read_global': '读取全局设置',
+  'db:write_global': '修改全局设置',
+};
+
+function describeAuditItem(name) {
+  const key = String(name || '').trim();
+  return API_AUDIT_LABELS[key] || PERMISSION_LABELS[key] || key;
+}
+
+function pluginAuditTagsHtml(p) {
+  const audit = p.api_audit || {};
+  const violations = Array.isArray(audit.violations) ? audit.violations : [];
+  const deprecated = Array.isArray(audit.deprecated) ? audit.deprecated : [];
+  const out = [];
+  if (violations.length) {
+    const tip = `本次运行中调用了未声明的能力：\n${violations.map((v) => `· ${v}（${describeAuditItem(v)}）`).join('\n')}`;
+    out.push(`<span class="meta-tag warn" title="${escapeHtml(tip)}">越权调用 ${violations.length} 项</span>`);
+  }
+  if (deprecated.length) {
+    const tip = `使用了将在后续版本移除的旧接口：\n${deprecated.map((d) => `· ${d}`).join('\n')}`;
+    out.push(`<span class="meta-tag" title="${escapeHtml(tip)}">旧接口 ${deprecated.length} 项</span>`);
+  }
+  return out.join('');
+}
+
+async function setPluginPermissionMode(mode) {
+  const next = mode === 'enforce' ? 'enforce' : 'warn';
+  try {
+    await api('PUT', '/api/settings', { plugin_permission_mode: next });
+    state.pluginPermissionMode = next;
+    toast(next === 'enforce' ? '已开启越权拦截：插件调用未声明的能力将被拒绝' : '已改为仅记录：越权调用照常执行并在插件卡片上提示');
+    renderPluginModal();
+  } catch (err) {
+    toast(`设置失败: ${err.message}`);
+  }
+}
 
 function describePermission(pm) {
   const key = String(pm || '').trim();
@@ -409,13 +452,22 @@ function renderPluginModal() {
   body.innerHTML = `
     ${tabsHtml}
     ${trustHtml}
-    <div class="filter-row">
-      ${filterApps
-        .map(
-          (f) =>
-            `<button class="chip ${state.pluginFilter === f.id ? 'active' : ''}" onclick="state.pluginFilter='${escapeHtml(f.id)}';renderPluginModal()">${escapeHtml(f.label)}</button>`
-        )
-        .join('')}
+    <div class="plugin-list-head">
+      <div class="filter-row">
+        ${filterApps
+          .map(
+            (f) =>
+              `<button class="chip ${state.pluginFilter === f.id ? 'active' : ''}" onclick="state.pluginFilter='${escapeHtml(f.id)}';renderPluginModal()">${escapeHtml(f.label)}</button>`
+          )
+          .join('')}
+      </div>
+      <div class="plugin-perm-mode">
+        <span class="plugin-perm-mode-label" title="插件只能使用清单 permissions 中声明的能力。仅记录：越权调用照常执行并在卡片上提示；拦截：直接拒绝。">越权调用</span>
+        <div class="seg-ctrl">
+          <button type="button" class="${state.pluginPermissionMode !== 'enforce' ? 'active' : ''}" onclick="setPluginPermissionMode('warn')">仅记录</button>
+          <button type="button" class="${state.pluginPermissionMode === 'enforce' ? 'active' : ''}" onclick="setPluginPermissionMode('enforce')">拦截</button>
+        </div>
+      </div>
     </div>
     ${filtered
       .map((p) => {
@@ -438,6 +490,7 @@ function renderPluginModal() {
               ${p.home_url ? `<span class="meta-tag">${escapeHtml(p.home_url)}</span>` : ''}
               ${(p.cookie_domains || []).length ? `<span class="meta-tag">cookie: ${escapeHtml(p.cookie_domains.join(', '))}</span>` : ''}
               ${(p.permissions || []).map((pm) => `<span class="meta-tag" title="${escapeHtml(describePermission(pm))}">权限: ${escapeHtml(pm)}</span>`).join('')}
+              ${pluginAuditTagsHtml(p)}
               ${upd ? `<button class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(p.id)}')">${busy ? '更新中...' : `<svg class="i"><use href="#i-download"/></svg>在线更新到 v${escapeHtml(upd.version)}`}</button>` : ''}
               ${p.enabled && p.loaded && p.ui_entry ? `<button class="btn btn-xs btn-primary" onclick="closeModal('pluginModal').then(()=>openPluginWorkbench('${escapeHtml(p.id)}'))"><svg class="i"><use href="#i-play"/></svg>打开工作台</button>` : ''}
               ${p.can_uninstall ? `<button class="btn btn-xs btn-danger" onclick="uninstallUserPlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')"><svg class="i"><use href="#i-trash"/></svg>卸载</button>` : ''}
