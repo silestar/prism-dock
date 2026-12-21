@@ -31,6 +31,7 @@ from core.plugin_api import (
     SecretsGate,
     PluginPathsView,
     SettingsAPI,
+    filter_legacy_setting_keys,
     gated_callable,
     plugin_workspace_dir,
 )
@@ -114,7 +115,7 @@ class PluginManifest:
             "hooks": list(self.hooks),
             "capabilities": list(self.capabilities),
             "permissions": list(self.permissions),
-            "legacy_setting_keys": list(self.legacy_setting_keys),
+            "legacy_setting_keys": sorted(filter_legacy_setting_keys(self.legacy_setting_keys)),
             "min_prismdock_version": self.min_prismdock_version,
             "preserve_on_upgrade": list(self.preserve_on_upgrade),
             "homepage": self.homepage,

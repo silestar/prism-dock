@@ -58,7 +58,23 @@ INTERNAL_CAPABILITY = "core:internal"
 NON_GRANTABLE = frozenset({INTERNAL_CAPABILITY, "db:read_global", "db:write_global"})
 
 # Global settings a plugin can never write, in any mode.
-PROTECTED_SETTINGS = frozenset({"plugin_permission_mode", "pin_lock_record"})
+PROTECTED_SETTINGS = frozenset({"plugin_permission_mode", "pin_lock_record", "plugin_registries"})
+
+# Every global setting key the host itself owns. None of them can be declared as a
+# plugin legacy key. tests/test_plugin_api.py checks that every literal key the core
+# reads or writes is listed here.
+HOST_SETTINGS = frozenset(
+    {
+        "auto_check_update", "bg_suspend_enabled", "close_action", "disabled_skills",
+        "embedded_drawer_pinned", "embedded_sidebar_open", "max_concurrent", "minimize_to_tray",
+        "pinned_profile_ids", "plugin_permission_mode", "plugin_registries", "pin_lock_record",
+        "same_network_max_concurrent", "theme", "tray_tip_shown", "update_custom_proxy",
+        "update_proxy_id",
+    }
+)
+
+# Host settings shared with plugins through an explicit permission (read and write).
+SHARED_HOST_SETTINGS: dict[str, str] = {"disabled_skills": "skills:write"}
 
 # Profile fields a plugin can never change, even with profiles:write.
 PROFILE_IMMUTABLE_FIELDS = frozenset(
@@ -317,7 +333,8 @@ class QuotasAPI:
 
 
 class SettingsAPI:
-    """Plugin-private settings stored under `plugin:<id>:<key>`, plus read-only core keys."""
+    """Plugin-private settings under `plugin:<id>:<key>`, read-only core keys, permission-shared host keys,
+    and read-only migration access to legacy global keys the manifest declares."""
 
     def __init__(
         self, db: Any, plugin_id: str, gate: PermissionGate, legacy_keys: Iterable[str] = ()
@@ -325,11 +342,7 @@ class SettingsAPI:
         self._db = db
         self._prefix = f"plugin:{plugin_id}:"
         self._gate = gate
-        # Pre-namespace global keys this plugin owned, declared in manifest `legacy_setting_keys`
-        self._legacy_keys = frozenset(
-            k for k in (str(x).strip() for x in legacy_keys)
-            if k and ":" not in k and k not in PROTECTED_SETTINGS and k not in CORE_READABLE_SETTINGS
-        )
+        self._legacy_keys = filter_legacy_setting_keys(legacy_keys)
 
     def _key(self, key: str) -> str:
         k = str(key or "").strip()
@@ -337,15 +350,19 @@ class SettingsAPI:
             raise ValueError(f"Invalid plugin setting key: {key!r}")
         return self._prefix + k
 
+    def read_legacy(self, legacy_key: str, default: Any = None) -> Any:
+        """Read-only migration access to a pre-namespace global key declared in the manifest."""
+        if legacy_key not in self._legacy_keys:
+            self._gate.check("db:read_global", f"legacy setting {legacy_key}")
+            return default
+        self._gate.audit.note_deprecated(f"legacy:{legacy_key}")
+        return self._db.get_setting(legacy_key, default)
+
     def get(self, key: str, default: Any = None, *, legacy_key: str | None = None) -> Any:
         sentinel = object()
         val = self._db.get_setting(self._key(key), sentinel)
         if val is sentinel and legacy_key:
-            # Migration read of a pre-namespace global key: only keys the manifest declares
-            if legacy_key in self._legacy_keys:
-                val = self._db.get_setting(legacy_key, sentinel)
-            else:
-                self._gate.check("db:read_global", f"settings.get(legacy_key={legacy_key})")
+            val = self.read_legacy(legacy_key, sentinel)
         return default if val is sentinel else val
 
     def set(self, key: str, value: Any) -> None:
@@ -355,6 +372,30 @@ class SettingsAPI:
         if key not in CORE_READABLE_SETTINGS:
             raise PluginPermissionError(f"Core setting '{key}' is not readable by plugins")
         return self._db.get_setting(key, default)
+
+    def get_host(self, key: str, default: Any = None) -> Any:
+        """Host setting shared through a permission, e.g. `disabled_skills` with filesystem:skills_dir."""
+        cap = SHARED_HOST_SETTINGS.get(key)
+        if cap is None:
+            raise PluginPermissionError(f"Host setting '{key}' is not shared with plugins")
+        self._gate.check(cap, f"settings.get_host({key})")
+        return self._db.get_setting(key, default)
+
+    def set_host(self, key: str, value: Any) -> None:
+        cap = SHARED_HOST_SETTINGS.get(key)
+        if cap is None:
+            raise PluginPermissionError(f"Host setting '{key}' is not shared with plugins")
+        self._gate.check(cap, f"settings.set_host({key})")
+        self._db.set_setting(key, value)
+
+
+def filter_legacy_setting_keys(keys: Iterable[str]) -> frozenset[str]:
+    """Legacy keys a manifest may declare: plain names the host does not own."""
+    return frozenset(
+        k
+        for k in (str(x).strip() for x in keys)
+        if k and ":" not in k and k not in HOST_SETTINGS and k not in PROTECTED_SETTINGS
+    )
 
 
 class DatabaseShim(_DeprecatedPassthrough):
@@ -373,8 +414,10 @@ class DatabaseShim(_DeprecatedPassthrough):
         key = str(key)
         if key in CORE_READABLE_SETTINGS or key.startswith(self._own_prefix):
             return self._raw.get_setting(key, default)
+        if key in SHARED_HOST_SETTINGS:
+            return self._settings.get_host(key, default)
         if key in self._settings._legacy_keys:
-            return self._raw.get_setting(key, default)
+            return self._settings.read_legacy(key, default)
         self._gate.check("db:read_global", f"db.get_setting({key})")
         return self._raw.get_setting(key, default)
 
@@ -388,9 +431,10 @@ class DatabaseShim(_DeprecatedPassthrough):
             # Never writable by plugins, whatever the mode
             self._gate.audit.note_violation("db:write_global", f"db.set_setting({key})", True)
             raise PluginPermissionError(f"Plugin '{self._gate.plugin_id}' cannot write setting '{key}'")
-        if key in self._settings._legacy_keys:
-            self._raw.set_setting(key, value)
+        if key in SHARED_HOST_SETTINGS:
+            self._settings.set_host(key, value)
             return
+        # Legacy keys are read-only; any other global write is an audit-only, non-grantable capability
         self._gate.check("db:write_global", f"db.set_setting({key})")
         self._raw.set_setting(key, value)
 

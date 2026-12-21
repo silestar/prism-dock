@@ -27,7 +27,8 @@
 ## 不需要权限的能力
 
 - `context.settings.get(key, default)` / `set(key, value)`：插件私有设置，存为 `plugin:<id>:<key>`。
-- 迁移旧的全局键：在清单写 `"legacy_setting_keys": ["旧键名"]`，然后 `get(key, default, legacy_key="旧键名")`，读到旧值后下次 `set` 即写入新位置。未声明的旧键按越权处理；核心设置与受保护设置不能声明为旧键。
+- 迁移旧的全局键（只读）：在清单写 `"legacy_setting_keys": ["旧键名"]`，然后 `get(key, default, legacy_key="旧键名")` 或 `read_legacy("旧键名")`，读到旧值后用 `set` 写入私有命名空间。旧键只能读不能写；宿主自有的全局键（`core/plugin_api.py` 的 `HOST_SETTINGS`，如插件源、并发、关闭行为、更新通道）声明了也无效。声明的旧键会显示在插件中心卡片上，每次读取记为「旧接口」。
+- `context.settings.get_host(key)` / `set_host(key, value)`：与宿主共享的设置，需对应权限。目前只有 `disabled_skills`（需 `filesystem:skills_dir`），由宿主技能引擎与技能库插件共用。
 - `context.settings.get_core(key, default)`：只读核心设置，目前开放 `update_proxy_id`、`update_custom_proxy`、`theme`。
 - `context.workspace_dir`：插件自己的工作目录 `data/plugins/<id>/workspace`。
 - `context.permissions`：清单声明的权限。
@@ -37,7 +38,7 @@
 
 - `context.db` 是兼容垫片：`get_setting` / `set_setting` / `get_latest_quotas` 照常可用但记为「旧接口」；读写不属于本插件的全局设置记为越权（`db:read_global` / `db:write_global`）。
 - `context.profiles`、`context.relays`、`context.db` 上门面之外的属性会转发到原对象并记为「旧接口」，同时按方法所需能力检查；没有对应能力的内部方法（如删除身份、读身份秘密、原始数据库连接）记为越权 `core:internal`，拦截模式下拒绝。下个大版本移除转发。
-- `plugin_permission_mode`、PIN 记录与其他插件的设置任何模式下都不允许插件写入。
+- `plugin_permission_mode`、PIN 记录、插件源注册表与其他插件的设置任何模式下都不允许插件写入。
 - 插件中心「已安装」页右上角「越权调用」开关：
   - **仅记录**（默认）：越权调用照常执行，插件卡片显示「越权调用 N 项」「旧接口 N 项」，悬停看明细。
   - **拦截**：越权调用抛出 `PluginPermissionError`，不执行。
@@ -50,7 +51,7 @@
 ```python
 settings = getattr(self.context, "settings", None)
 if settings is not None:
-    val = settings.get("disabled_skills", [], legacy_key="disabled_skills")
+    val = settings.get_host("disabled_skills", [])
 else:
     val = self.context.db.get_setting("disabled_skills", [])
 ```

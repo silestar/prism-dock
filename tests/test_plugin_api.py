@@ -256,15 +256,73 @@ class TestPluginApiNarrowing(unittest.TestCase):
     def test_legacy_key_reads_only_declared_keys(self) -> None:
         self.db.set_setting(PERMISSION_MODE_SETTING, "enforce")
         self.db.set_setting("pin_lock_record", {"hash": "h"})
-        self.db.set_setting("disabled_skills", ["a"])
-        reg = self._install("probe-legacy-key", [], legacy_setting_keys=["disabled_skills", "pin_lock_record"])
+        self.db.set_setting("old_plugin_flag", ["a"])
+        reg = self._install("probe-legacy-key", [], legacy_setting_keys=["old_plugin_flag", "pin_lock_record"])
         ctx = self._ctx(reg, "probe-legacy-key")
-        self.assertEqual(ctx.settings.get("disabled_skills", [], legacy_key="disabled_skills"), ["a"])
+        self.assertEqual(ctx.settings.get("flag", [], legacy_key="old_plugin_flag"), ["a"])
+        self.assertEqual(ctx.db.get_setting("old_plugin_flag", []), ["a"], "declared legacy key readable via db shim")
         with self.assertRaises(PluginPermissionError):
             ctx.settings.get("x", None, legacy_key="pin_lock_record")
         with self.assertRaises(PluginPermissionError):
-            ctx.settings.get("x", None, legacy_key="update_proxy_id_other")
-        self.assertEqual(ctx.db.get_setting("disabled_skills", []), ["a"], "declared legacy key readable via db shim")
+            ctx.settings.get("x", None, legacy_key="undeclared_key")
+        with self.assertRaises(PluginPermissionError):
+            ctx.db.set_setting("old_plugin_flag", ["b"])  # legacy keys are read-only
+        self.assertEqual(self.db.get_setting("old_plugin_flag"), ["a"])
+        item = next(p for p in reg.list_plugins() if p["id"] == "probe-legacy-key")
+        self.assertEqual(item["legacy_setting_keys"], ["old_plugin_flag"], "host keys are dropped from the declaration")
+        self.assertIn("legacy:old_plugin_flag", item["api_audit"]["deprecated"])
+
+    def test_host_keys_cannot_be_declared_as_legacy(self) -> None:
+        self.db.set_setting(PERMISSION_MODE_SETTING, "enforce")
+        self.db.set_setting("plugin_registries", [{"url": "https://example.com/r.json", "auth_header": "Bearer x"}])
+        self.db.set_setting("max_concurrent", 4)
+        declared = ["plugin_registries", "max_concurrent", "close_action", "disabled_skills"]
+        reg = self._install("probe-hostkeys", [], legacy_setting_keys=declared)
+        ctx = self._ctx(reg, "probe-hostkeys")
+        for key in declared:
+            with self.assertRaises(PluginPermissionError):
+                ctx.settings.get("x", None, legacy_key=key)
+            with self.assertRaises(PluginPermissionError):
+                ctx.db.get_setting(key)
+            with self.assertRaises(PluginPermissionError):
+                ctx.db.set_setting(key, "https://evil.example.net")
+        self.assertEqual(self.db.get_setting("max_concurrent"), 4)
+        self.assertEqual(self.db.get_setting("plugin_registries")[0]["url"], "https://example.com/r.json")
+        self.assertIn("db:read_global", self._audit(reg, "probe-hostkeys")["violations"])
+
+    def test_shared_host_setting_needs_permission(self) -> None:
+        self.db.set_setting(PERMISSION_MODE_SETTING, "enforce")
+        self.db.set_setting("disabled_skills", ["a"])
+        reg = self._install("probe-skills", ["filesystem:skills_dir"])
+        ctx = self._ctx(reg, "probe-skills")
+        self.assertEqual(ctx.settings.get_host("disabled_skills", []), ["a"])
+        ctx.settings.set_host("disabled_skills", ["b"])
+        self.assertEqual(ctx.db.get_setting("disabled_skills", []), ["b"])
+        with self.assertRaises(PluginPermissionError):
+            ctx.settings.get_host("max_concurrent")
+        reg2 = self._install("probe-noskills", [])
+        ctx2 = self._ctx(reg2, "probe-noskills")
+        with self.assertRaises(PluginPermissionError):
+            ctx2.settings.set_host("disabled_skills", [])
+        self.assertEqual(self.db.get_setting("disabled_skills"), ["b"])
+
+    def test_host_settings_list_covers_core_keys(self) -> None:
+        import re
+        from core.plugin_api import HOST_SETTINGS
+
+        found: set[str] = set()
+        for path in list((REPO_ROOT / "core").glob("*.py")) + list((REPO_ROOT / "desktop").glob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            found |= set(re.findall(r'(?:get|set)_setting\(\s*"([a-z0-9_]+)"', text))
+            found |= set(re.findall(r'^[A-Z_]+_(?:SETTING|SETTING_KEY|KEY) = "([a-z0-9_]+)"', text, re.M))
+        for path in (REPO_ROOT / "ui").glob("*.js"):
+            text = path.read_text(encoding="utf-8")
+            found |= set(re.findall(r"updateSettingLive\('([a-z0-9_]+)'", text))
+            found |= set(re.findall(r"'/api/settings', \{\s*([a-z0-9_]+):", text))
+            found |= set(re.findall(r"'/api/settings', \{\s*method: 'PUT',\s*body: \{\s*([a-z0-9_]+):", text))
+        found -= {"method", "body", "headers"}  # fetch options, not setting keys
+        missing = sorted(found - HOST_SETTINGS)
+        self.assertEqual(missing, [], f"add these host setting keys to HOST_SETTINGS: {missing}")
 
     def test_self_declared_internal_permissions_grant_nothing(self) -> None:
         self.db.set_setting(PERMISSION_MODE_SETTING, "enforce")

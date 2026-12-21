@@ -490,6 +490,7 @@ function renderPluginModal() {
               ${p.home_url ? `<span class="meta-tag">${escapeHtml(p.home_url)}</span>` : ''}
               ${(p.cookie_domains || []).length ? `<span class="meta-tag">cookie: ${escapeHtml(p.cookie_domains.join(', '))}</span>` : ''}
               ${(p.permissions || []).map((pm) => `<span class="meta-tag" title="${escapeHtml(describePermission(pm))}">权限: ${escapeHtml(pm)}</span>`).join('')}
+              ${(p.legacy_setting_keys || []).map((k) => `<span class="meta-tag" title="迁移期只读访问旧版全局设置键 ${escapeHtml(k)}">旧设置: ${escapeHtml(k)}</span>`).join('')}
               ${pluginAuditTagsHtml(p)}
               ${upd ? `<button class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(p.id)}')">${busy ? '更新中...' : `<svg class="i"><use href="#i-download"/></svg>在线更新到 v${escapeHtml(upd.version)}`}</button>` : ''}
               ${p.enabled && p.loaded && p.ui_entry ? `<button class="btn btn-xs btn-primary" onclick="closeModal('pluginModal').then(()=>openPluginWorkbench('${escapeHtml(p.id)}'))"><svg class="i"><use href="#i-play"/></svg>打开工作台</button>` : ''}
