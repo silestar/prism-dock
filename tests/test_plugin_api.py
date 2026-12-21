@@ -54,6 +54,12 @@ class _MemProfiles:
     def has_pending_cookies(self, pid):
         return bool(self.cookies.get(pid))
 
+    def delete_profile(self, pid, delete_files=False):
+        return self.items.pop(pid, None) is not None
+
+    def get_secret(self, pid, name):
+        return "top-secret"
+
     def calculate_storage(self, pid):
         return {"pid": pid}
 
@@ -114,7 +120,13 @@ class TestPluginApiNarrowing(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _install(self, plugin_id: str, permissions: list[str], cookie_domains: list[str] | None = None) -> PluginRegistry:
+    def _install(
+        self,
+        plugin_id: str,
+        permissions: list[str],
+        cookie_domains: list[str] | None = None,
+        legacy_setting_keys: list[str] | None = None,
+    ) -> PluginRegistry:
         pdir = self.paths.data_plugins_dir / plugin_id
         pdir.mkdir(parents=True, exist_ok=True)
         (pdir / "manifest.json").write_text(
@@ -126,6 +138,7 @@ class TestPluginApiNarrowing(unittest.TestCase):
                     "target_app": "global",
                     "permissions": permissions,
                     "cookie_domains": cookie_domains or [],
+                    "legacy_setting_keys": legacy_setting_keys or [],
                     "entry": "plugin.py",
                     "default_enabled": True,
                 }
@@ -201,6 +214,79 @@ class TestPluginApiNarrowing(unittest.TestCase):
         ctx = reg._records["probe-set"].instance.context
         with self.assertRaises(PluginPermissionError):
             ctx.settings.get_core("pin_hash")
+
+
+    def _ctx(self, reg: PluginRegistry, pid: str):
+        return reg._records[pid].instance.context
+
+    def test_enforce_blocks_raw_passthrough(self) -> None:
+        self.db.set_setting(PERMISSION_MODE_SETTING, "enforce")
+        reg = self._install("probe-raw", ["profiles:read", "profiles:write"])
+        ctx = self._ctx(reg, "probe-raw")
+        for call in (
+            lambda: ctx.profiles.delete_profile("p1"),
+            lambda: ctx.profiles.get_secret("p1", "token"),
+            lambda: ctx.db.connect(),
+            lambda: ctx.db.get_all_settings(),
+            lambda: ctx.db.clear_tables_for_replace_restore(),
+            lambda: ctx.relays.save_node,
+            lambda: ctx.paths.db_path,
+            lambda: ctx.paths.secrets_path,
+        ):
+            with self.assertRaises(PluginPermissionError):
+                call()
+        self.assertIn("p1", self.profiles.items)
+        self.assertEqual(ctx.profiles.calculate_storage("p1"), {"pid": "p1"}, "mapped read passthrough still allowed")
+        self.assertFalse(hasattr(ctx, "gate"))
+
+    def test_warn_mode_marks_raw_passthrough_as_violation(self) -> None:
+        reg = self._install("probe-raw-warn", ["profiles:read"])
+        ctx = self._ctx(reg, "probe-raw-warn")
+        self.assertEqual(ctx.profiles.get_secret("p1", "token"), "top-secret")
+        self.assertIn("core:internal", self._audit(reg, "probe-raw-warn")["violations"])
+
+    def test_cookies_fail_closed_without_cookie_domains(self) -> None:
+        self.db.set_setting(PERMISSION_MODE_SETTING, "enforce")
+        reg = self._install("probe-nodomain", ["cookies:read", "cookies:write"])
+        ctx = self._ctx(reg, "probe-nodomain")
+        self.assertEqual(ctx.cookies.read("p1"), [])
+        self.assertEqual(ctx.cookies.write("p2", [{"name": "a", "domain": "x.com", "value": "1"}]), 0)
+        self.assertNotIn("p2", self.profiles.cookies)
+
+    def test_legacy_key_reads_only_declared_keys(self) -> None:
+        self.db.set_setting(PERMISSION_MODE_SETTING, "enforce")
+        self.db.set_setting("pin_lock_record", {"hash": "h"})
+        self.db.set_setting("disabled_skills", ["a"])
+        reg = self._install("probe-legacy-key", [], legacy_setting_keys=["disabled_skills", "pin_lock_record"])
+        ctx = self._ctx(reg, "probe-legacy-key")
+        self.assertEqual(ctx.settings.get("disabled_skills", [], legacy_key="disabled_skills"), ["a"])
+        with self.assertRaises(PluginPermissionError):
+            ctx.settings.get("x", None, legacy_key="pin_lock_record")
+        with self.assertRaises(PluginPermissionError):
+            ctx.settings.get("x", None, legacy_key="update_proxy_id_other")
+        self.assertEqual(ctx.db.get_setting("disabled_skills", []), ["a"], "declared legacy key readable via db shim")
+
+    def test_self_declared_internal_permissions_grant_nothing(self) -> None:
+        self.db.set_setting(PERMISSION_MODE_SETTING, "enforce")
+        reg = self._install("probe-selfgrant", ["db:read_global", "db:write_global", "core:internal"])
+        ctx = self._ctx(reg, "probe-selfgrant")
+        with self.assertRaises(PluginPermissionError):
+            ctx.db.set_setting(PERMISSION_MODE_SETTING, "warn")
+        with self.assertRaises(PluginPermissionError):
+            ctx.db.set_setting("some_global", 1)
+        with self.assertRaises(PluginPermissionError):
+            ctx.db.get_setting("pin_lock_record")
+        with self.assertRaises(PluginPermissionError):
+            ctx.profiles.get_secret("p1", "token")
+        self.assertEqual(self.db.get_setting(PERMISSION_MODE_SETTING), "enforce")
+
+    def test_protected_settings_refused_even_in_warn_mode(self) -> None:
+        reg = self._install("probe-protected", [])
+        ctx = self._ctx(reg, "probe-protected")
+        for key in (PERMISSION_MODE_SETTING, "pin_lock_record", "plugin:other:k"):
+            with self.assertRaises(PluginPermissionError):
+                ctx.db.set_setting(key, "x")
+        self.assertIsNone(self.db.get_setting(PERMISSION_MODE_SETTING))
 
 
 if __name__ == "__main__":

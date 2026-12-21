@@ -29,6 +29,7 @@ from core.plugin_api import (
     QuotasAPI,
     RelaysAPI,
     SecretsGate,
+    PluginPathsView,
     SettingsAPI,
     gated_callable,
     plugin_workspace_dir,
@@ -69,6 +70,7 @@ class PluginManifest:
     hooks: tuple[str, ...] = ()
     capabilities: tuple[str, ...] = ()
     permissions: tuple[str, ...] = ()
+    legacy_setting_keys: tuple[str, ...] = ()
     min_prismdock_version: str = ""
     preserve_on_upgrade: tuple[str, ...] = ("settings.json", "workspace/")
     homepage: str = ""
@@ -112,6 +114,7 @@ class PluginManifest:
             "hooks": list(self.hooks),
             "capabilities": list(self.capabilities),
             "permissions": list(self.permissions),
+            "legacy_setting_keys": list(self.legacy_setting_keys),
             "min_prismdock_version": self.min_prismdock_version,
             "preserve_on_upgrade": list(self.preserve_on_upgrade),
             "homepage": self.homepage,
@@ -161,7 +164,6 @@ class PluginContext:
     settings: Any = None
     permissions: tuple[str, ...] = ()
     workspace_dir: Path | None = None
-    gate: Any = None
 
 
 class BasePlugin(ABC):
@@ -350,6 +352,7 @@ class PluginRegistry:
         self.db = db
         self._records: dict[str, LoadedPluginRecord] = {}
         self._audits: dict[str, PluginAudit] = {}
+        self._gates: dict[str, PermissionGate] = {}
         self._context = PluginContext(
             paths=paths,
             db=db,
@@ -380,7 +383,7 @@ class PluginRegistry:
             ctx = rec.instance.context if rec.instance is not None else None
             if ctx is None:
                 continue
-            gate = ctx.gate
+            gate = self._gates.get(rec.manifest.id)
             if get_enriched_profiles is not None:
                 ctx.get_enriched_profiles = (
                     gated_callable(get_enriched_profiles, gate, "profiles:read", "get_enriched_profiles")
@@ -408,15 +411,16 @@ class PluginRegistry:
     def _build_plugin_context(self, manifest: PluginManifest) -> PluginContext:
         audit = self._audits.setdefault(manifest.id, PluginAudit(manifest.id))
         gate = PermissionGate(manifest.id, manifest.permissions, audit, self.permission_mode)
+        self._gates[manifest.id] = gate
         base = self._context
         scoped_secrets = (
             ScopedSecretsProxy(base.secrets, manifest.id) if isinstance(base.secrets, SecretsVault) else base.secrets
         )
         profiles_api = ProfilesAPI(base.profiles, gate, manifest.cookie_domains) if base.profiles is not None else None
         quotas_api = QuotasAPI(base.db, gate, base.record_quota)
-        settings_api = SettingsAPI(base.db, manifest.id, gate)
+        settings_api = SettingsAPI(base.db, manifest.id, gate, manifest.legacy_setting_keys)
         return PluginContext(
-            paths=base.paths,
+            paths=PluginPathsView(base.paths, gate),
             db=DatabaseShim(base.db, gate, settings_api, quotas_api),
             secrets=SecretsGate(scoped_secrets, gate) if scoped_secrets is not None else None,
             profiles=profiles_api,
@@ -431,7 +435,6 @@ class PluginRegistry:
             settings=settings_api,
             permissions=tuple(manifest.permissions),
             workspace_dir=plugin_workspace_dir(base.paths.data_plugins_dir, manifest.id),
-            gate=gate,
         )
 
     def shutdown(self) -> None:
@@ -517,6 +520,9 @@ class PluginRegistry:
                         hooks=tuple(raw.get("hooks", [])),
                         capabilities=tuple(str(x).strip().lower() for x in raw.get("capabilities", []) if str(x).strip()),
                         permissions=tuple(str(x) for x in raw.get("permissions", []) if str(x).strip()),
+                        legacy_setting_keys=tuple(
+                            str(x) for x in raw.get("legacy_setting_keys", []) if str(x).strip()
+                        ),
                         min_prismdock_version=str(raw.get("min_prismdock_version", "")).strip(),
                         preserve_on_upgrade=preserve_tuple,
                         homepage=str(raw.get("homepage", "")).strip(),

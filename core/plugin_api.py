@@ -52,6 +52,14 @@ CAPABILITY_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "skills:write": ("filesystem:skills_dir", "skills:write"),
 }
 
+# Capabilities no manifest can grant: raw core internals reached through deprecated
+# passthroughs, and global settings outside the plugin's own namespace.
+INTERNAL_CAPABILITY = "core:internal"
+NON_GRANTABLE = frozenset({INTERNAL_CAPABILITY, "db:read_global", "db:write_global"})
+
+# Global settings a plugin can never write, in any mode.
+PROTECTED_SETTINGS = frozenset({"plugin_permission_mode", "pin_lock_record"})
+
 # Profile fields a plugin can never change, even with profiles:write.
 PROFILE_IMMUTABLE_FIELDS = frozenset(
     {"id", "fingerprint_seed", "browser_data_path", "created_at", "updated_at", "engine_id"}
@@ -102,21 +110,23 @@ class PluginAudit:
         with self._lock:
             first = name not in self.deprecated
             self.deprecated[name] = self.deprecated.get(name, 0) + 1
+            if first:
+                self.events.append({"at": _now_iso(), "kind": "deprecated", "name": name})
         if first:
             log.warning("Plugin '%s' uses deprecated context attribute '%s'", self.plugin_id, name)
-            self.events.append({"at": _now_iso(), "kind": "deprecated", "name": name})
 
     def note_violation(self, capability: str, detail: str, blocked: bool) -> None:
         with self._lock:
             first = capability not in self.violations
             self.violations[capability] = self.violations.get(capability, 0) + 1
+            if first or blocked:
+                self.events.append(
+                    {"at": _now_iso(), "kind": "violation", "name": capability, "detail": detail, "blocked": blocked}
+                )
         if first or blocked:
             log.warning(
                 "Plugin '%s' called '%s' without permission (%s)%s",
                 self.plugin_id, capability, detail, " - blocked" if blocked else "",
-            )
-            self.events.append(
-                {"at": _now_iso(), "kind": "violation", "name": capability, "detail": detail, "blocked": blocked}
             )
 
     def to_dict(self) -> dict[str, Any]:
@@ -152,7 +162,11 @@ class PermissionGate:
         return m if m in (MODE_WARN, MODE_ENFORCE) else DEFAULT_PERMISSION_MODE
 
     def has(self, capability: str) -> bool:
-        grants = CAPABILITY_PERMISSIONS.get(capability, (capability,))
+        # Only capabilities in the table can be granted; anything else (including the
+        # audit-only db:*_global and core:internal markers) is never satisfied by a manifest.
+        grants = CAPABILITY_PERMISSIONS.get(capability)
+        if not grants or capability in NON_GRANTABLE:
+            return False
         return any(g in self.permissions for g in grants)
 
     def check(self, capability: str, detail: str = "") -> bool:
@@ -169,11 +183,17 @@ class PermissionGate:
 
 
 class _DeprecatedPassthrough:
-    """Forwards unknown attributes to the raw object, noting deprecated use."""
+    """Forwards attributes outside the facade to the raw object.
+
+    Every forwarded attribute is noted as deprecated and gated: `_passthrough_caps`
+    maps known raw methods to the capability they need; anything unmapped needs
+    the non-grantable `core:internal`, so enforce mode refuses it.
+    """
 
     _raw: Any
     _gate: PermissionGate
     _label: str
+    _passthrough_caps: dict[str, str] = {}
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
@@ -182,11 +202,19 @@ class _DeprecatedPassthrough:
         if raw is None:
             raise AttributeError(name)
         gate = object.__getattribute__(self, "_gate")
-        gate.audit.note_deprecated(f"{object.__getattribute__(self, '_label')}.{name}")
+        label = f"{object.__getattribute__(self, '_label')}.{name}"
+        gate.audit.note_deprecated(label)
+        gate.check(type(self)._passthrough_caps.get(name, INTERNAL_CAPABILITY), label)
         return getattr(raw, name)
 
 
 class ProfilesAPI(_DeprecatedPassthrough):
+    _passthrough_caps = {
+        "calculate_storage": "profiles:read",
+        "get_download_dir": "profiles:read",
+        "prune_profile_cache": "profiles:write",
+    }
+
     def __init__(self, raw: Any, gate: PermissionGate, cookie_domains: Iterable[str] = ()) -> None:
         self._raw = raw
         self._gate = gate
@@ -213,21 +241,22 @@ class ProfilesAPI(_DeprecatedPassthrough):
     # Cookie access stays on `profiles` for compatibility; it is gated by cookies:* permissions.
     def get_pending_cookies(self, profile_id: str) -> list[dict[str, Any]]:
         self._gate.check("cookies:read", "profiles.get_pending_cookies")
-        cookies = list(self._raw.get_pending_cookies(profile_id) or [])
         if not self._cookie_domains:
-            return cookies
+            return []  # fail closed: no declared cookie_domains, no cookies
+        cookies = list(self._raw.get_pending_cookies(profile_id) or [])
         return [c for c in cookies if _domain_allowed(c.get("domain", ""), self._cookie_domains)]
 
     def save_pending_cookies(self, profile_id: str, cookies: list[dict[str, Any]]) -> int:
         self._gate.check("cookies:write", "profiles.save_pending_cookies")
-        items = list(cookies or [])
-        if self._cookie_domains:
-            items = [c for c in items if _domain_allowed(c.get("domain", ""), self._cookie_domains)]
+        if not self._cookie_domains:
+            return 0  # fail closed
+        items = [c for c in list(cookies or []) if _domain_allowed(c.get("domain", ""), self._cookie_domains)]
+        if not items:
+            return 0
         return int(self._raw.save_pending_cookies(profile_id, items))
 
     def has_pending_cookies(self, profile_id: str) -> bool:
-        self._gate.check("cookies:read", "profiles.has_pending_cookies")
-        return bool(self._raw.has_pending_cookies(profile_id))
+        return bool(self.get_pending_cookies(profile_id))
 
 
 class CookiesAPI:
@@ -267,7 +296,7 @@ class RelaysAPI(_DeprecatedPassthrough):
             gate.check("relays:write", f"relays.{name}")
             return getattr(raw, name)
         gate.audit.note_deprecated(f"relays.{name}")
-        gate.check("relays:write", f"relays.{name}")
+        gate.check(INTERNAL_CAPABILITY, f"relays.{name}")
         return getattr(raw, name)
 
 
@@ -290,10 +319,17 @@ class QuotasAPI:
 class SettingsAPI:
     """Plugin-private settings stored under `plugin:<id>:<key>`, plus read-only core keys."""
 
-    def __init__(self, db: Any, plugin_id: str, gate: PermissionGate) -> None:
+    def __init__(
+        self, db: Any, plugin_id: str, gate: PermissionGate, legacy_keys: Iterable[str] = ()
+    ) -> None:
         self._db = db
         self._prefix = f"plugin:{plugin_id}:"
         self._gate = gate
+        # Pre-namespace global keys this plugin owned, declared in manifest `legacy_setting_keys`
+        self._legacy_keys = frozenset(
+            k for k in (str(x).strip() for x in legacy_keys)
+            if k and ":" not in k and k not in PROTECTED_SETTINGS and k not in CORE_READABLE_SETTINGS
+        )
 
     def _key(self, key: str) -> str:
         k = str(key or "").strip()
@@ -305,8 +341,11 @@ class SettingsAPI:
         sentinel = object()
         val = self._db.get_setting(self._key(key), sentinel)
         if val is sentinel and legacy_key:
-            # One-time read of a pre-namespace global key during migration
-            val = self._db.get_setting(legacy_key, sentinel)
+            # Migration read of a pre-namespace global key: only keys the manifest declares
+            if legacy_key in self._legacy_keys:
+                val = self._db.get_setting(legacy_key, sentinel)
+            else:
+                self._gate.check("db:read_global", f"settings.get(legacy_key={legacy_key})")
         return default if val is sentinel else val
 
     def set(self, key: str, value: Any) -> None:
@@ -327,16 +366,29 @@ class DatabaseShim(_DeprecatedPassthrough):
         self._label = "db"
         self._settings = settings
         self._quotas = quotas
+        self._own_prefix = f"plugin:{gate.plugin_id}:"
 
     def get_setting(self, key: str, default: Any = None) -> Any:
         self._gate.audit.note_deprecated("db.get_setting")
-        if key not in CORE_READABLE_SETTINGS and not key.startswith(f"plugin:{self._gate.plugin_id}:"):
-            self._gate.check("db:read_global", f"db.get_setting({key})")
+        key = str(key)
+        if key in CORE_READABLE_SETTINGS or key.startswith(self._own_prefix):
+            return self._raw.get_setting(key, default)
+        if key in self._settings._legacy_keys:
+            return self._raw.get_setting(key, default)
+        self._gate.check("db:read_global", f"db.get_setting({key})")
         return self._raw.get_setting(key, default)
 
     def set_setting(self, key: str, value: Any) -> None:
         self._gate.audit.note_deprecated("db.set_setting")
-        if key.startswith(f"plugin:{self._gate.plugin_id}:"):
+        key = str(key)
+        if key.startswith(self._own_prefix):
+            self._raw.set_setting(key, value)
+            return
+        if key in PROTECTED_SETTINGS or key.startswith("plugin:"):
+            # Never writable by plugins, whatever the mode
+            self._gate.audit.note_violation("db:write_global", f"db.set_setting({key})", True)
+            raise PluginPermissionError(f"Plugin '{self._gate.plugin_id}' cannot write setting '{key}'")
+        if key in self._settings._legacy_keys:
             self._raw.set_setting(key, value)
             return
         self._gate.check("db:write_global", f"db.set_setting({key})")
@@ -369,6 +421,40 @@ class SecretsGate:
     def list_keys(self) -> list[str]:
         self._gate.check("secrets:scoped", "secrets.list_keys")
         return self._scoped.list_keys()
+
+
+class PluginPathsView:
+    """Narrow view of PrismPaths for plugins.
+
+    Exposes the plugin-relevant directories; any other attribute (db_path,
+    secrets_path, profiles_dir, ...) is an internal capability.
+    """
+
+    _CAPS = {
+        "user_skills_dir": "skills:write",
+        "relay_local_config": "relays:write",
+        "data_plugins_dir": None,  # deprecated: use context.workspace_dir
+    }
+
+    def __init__(self, raw: Any, gate: PermissionGate) -> None:
+        self._raw = raw
+        self._gate = gate
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        raw = object.__getattribute__(self, "_raw")
+        gate = object.__getattribute__(self, "_gate")
+        caps = type(self)._CAPS
+        if name in caps:
+            cap = caps[name]
+            if cap is None:
+                gate.audit.note_deprecated(f"paths.{name}")
+            else:
+                gate.check(cap, f"paths.{name}")
+            return getattr(raw, name)
+        gate.check(INTERNAL_CAPABILITY, f"paths.{name}")
+        return getattr(raw, name)
 
 
 def gated_callable(fn: Any, gate: PermissionGate, capability: str, label: str) -> Any:
