@@ -529,7 +529,7 @@ function renderSettingsModal() {
         <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <span>在线更新与开源版本</span>
           <span style="display:inline-flex;align-items:center;gap:6px;font-weight:500;">
-            <span class="meta-tag">v${escapeHtml(state.version || u.current_version || '1.4.0')}</span>
+            <span class="meta-tag">v${escapeHtml(state.version || u.current_version || '1.5.0')}</span>
             <span class="meta-tag">${escapeHtml(modeLabel)}</span>
           </span>
         </div>
@@ -564,7 +564,7 @@ function renderSettingsModal() {
         <div style="flex:1;min-width:0;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <strong style="font-size:var(--fs-lg);">PrismDock</strong>
-            <span class="meta-tag ok">v${escapeHtml(state.version || '1.4.0')}</span>
+            <span class="meta-tag ok">v${escapeHtml(state.version || '1.5.0')}</span>
             <span class="meta-tag">${escapeHtml(modeLabel)}</span>
           </div>
           <div style="font-size:var(--fs-sm);color:var(--text-2);margin-top:4px;">
@@ -608,7 +608,7 @@ function renderSettingsModal() {
     <nav class="settings-v2-nav">
       <div class="settings-v2-brand">
         <span><svg class="i"><use href="#i-settings"/></svg>系统设置</span>
-        <span class="ver-pill">v${escapeHtml(state.version || '1.4.0')}</span>
+        <span class="ver-pill">v${escapeHtml(state.version || '1.5.0')}</span>
       </div>
       ${navHtml}
     </nav>
