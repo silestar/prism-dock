@@ -202,7 +202,18 @@ class LocalApiServer:
                     )
                     return
                 mime, _ = mimetypes.guess_type(str(asset))
-                ctype = mime or "application/octet-stream"
+                ctype = mime or {".webp": "image/webp", ".png": "image/png"}.get(
+                    asset.suffix.lower(), "application/octet-stream"
+                )
+                if asset.suffix.lower() == ".svg":
+                    # Plugin SVGs are images: no scripts or external loads even if opened directly
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        asset.read_bytes(),
+                        "image/svg+xml",
+                        {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"},
+                    )
+                    return
                 if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
                     ctype += "; charset=utf-8"
                 self._send_bytes(HTTPStatus.OK, asset.read_bytes(), ctype)

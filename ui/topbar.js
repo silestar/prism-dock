@@ -243,6 +243,16 @@ function renderTopbar(data) {
 
   badgeEl.style.display = 'inline-flex';
   badgeEl.textContent = badgeText;
+  if (plugin?.icon_url) {
+    // Plugin image icon sits before the badge text; the emoji never shows here
+    const img = document.createElement('img');
+    img.className = 'plugin-ico';
+    img.src = plugin.icon_url;
+    img.alt = '';
+    img.draggable = false;
+    img.onerror = () => img.remove();
+    badgeEl.prepend(img);
+  }
   badgeEl.style.color = badgeColor;
   badgeEl.style.borderColor = `${badgeColor}55`;
   badgeEl.style.background = `${badgeColor}1f`;

@@ -2751,6 +2751,8 @@ body.popover-page {
   height: 3px;
 }
 .drawer-tab {
+  display: inline-flex;
+  align-items: center;
   padding: 4px 9px;
   border-radius: 6px;
   font-size: var(--fs-xs);
@@ -3973,4 +3975,35 @@ body.dock-mode .theme-switch {
   body.topbar-page .emb-action-btn > span {
     display: none;
   }
+}
+
+/* Plugin image icons (in-package svg/png/webp, spec plugin UI contract) */
+.plugin-ico {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  object-fit: contain;
+  vertical-align: -3px;
+  border-radius: 3px;
+}
+.plugin-ico-emoji {
+  width: auto;
+  height: auto;
+  line-height: 1;
+  vertical-align: 0;
+  border-radius: 0;
+}
+.plugin-ico-lg {
+  width: 20px;
+  height: 20px;
+}
+.drawer-tab .plugin-ico,
+.emb-app-badge .plugin-ico,
+.btn .plugin-ico {
+  margin-right: 5px;
+}
+.rail-ico-img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
 }

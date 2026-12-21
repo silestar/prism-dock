@@ -27,6 +27,15 @@
       .replace(/'/g, '&#39;');
   }
 
+  // Plugin icon: an in-package image when the manifest declares a valid one, else the emoji
+  function pluginIconHtml(url, emoji, cls = 'plugin-ico') {
+    if (url) {
+      return `<img class="${escHtml(cls)}" src="${escHtml(url)}" alt="" draggable="false" onerror="this.style.display='none'">`;
+    }
+    return emoji ? `<span class="${escHtml(cls)} plugin-ico-emoji">${escHtml(emoji)}</span>` : '';
+  }
+  window.prismPluginIconHtml = pluginIconHtml;
+
   function defaultAppPill(appId) {
     const key = String(appId || '').trim().toLowerCase();
     if (!key || key === 'global') return '<span class="app-pill app-global">通用</span>';
@@ -194,7 +203,7 @@
         ? 'btn btn-sm'
         : 'btn btn-sm btn-primary';
     const wbBtn = hasWb
-      ? `<button class="${wbBtnCls}" style="width:100%;" data-drawer-open-wb="${escHtml(panel.plugin_id)}">${escHtml(panel.ui_icon || '🚀')} 打开 ${escHtml(panel.ui_label || panel.title || panel.plugin_id)}</button>`
+      ? `<button class="${wbBtnCls}" style="width:100%;" data-drawer-open-wb="${escHtml(panel.plugin_id)}">${pluginIconHtml(panel.ui_icon_url, panel.ui_icon || '🚀')}<span>打开 ${escHtml(panel.ui_label || panel.title || panel.plugin_id)}</span></button>`
       : '';
 
     const errBlock = panel.error
@@ -345,19 +354,19 @@
       const tabsDef = [
         {
           id: '__overview__',
-          label: boxItems.length > 0 ? `概览 (${boxItems.length})` : '概览',
+          labelHtml: escHtml(boxItems.length > 0 ? `概览 (${boxItems.length})` : '概览'),
           title: '系统内置主标签页（汇总所有平铺卡片与轻量插件）',
         },
         ...tabItems.map((x) => ({
           id: x.panel.plugin_id,
-          label: `${x.panel.drawer_icon || '🧩'} ${x.panel.drawer_label || x.panel.title || x.panel.plugin_id}`,
+          labelHtml: `${pluginIconHtml(x.panel.drawer_icon_url, x.panel.drawer_icon || '🧩')}<span>${escHtml(x.panel.drawer_label || x.panel.title || x.panel.plugin_id)}</span>`,
           title: x.panel.title || x.panel.plugin_id,
         })),
       ];
       shell.tabBar.innerHTML = tabsDef
         .map(
           (t) =>
-            `<button class="drawer-tab ${shell.activeTab === t.id ? 'active' : ''}" data-dtab="${escHtml(t.id)}" title="${escHtml(t.title)}">${escHtml(t.label)}</button>`
+            `<button class="drawer-tab ${shell.activeTab === t.id ? 'active' : ''}" data-dtab="${escHtml(t.id)}" title="${escHtml(t.title)}">${t.labelHtml}</button>`
         )
         .join('');
       shell.tabBar.querySelectorAll('.drawer-tab').forEach((btn) => {

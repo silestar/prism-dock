@@ -900,7 +900,7 @@ function renderHeaderStatus() {
         }
         return `
           <button type="button" class="rail-item" onclick="openPluginWorkbench('${escapeHtml(p.id)}')" title="${escapeHtml(p.ui_label || p.name)}">
-            <svg class="i lg"><use href="${icoSym}"/></svg>
+            ${p.icon_url ? window.prismPluginIconHtml(p.icon_url, '', 'rail-ico-img') : `<svg class="i lg"><use href="${icoSym}"/></svg>`}
             <span>${escapeHtml(shortName)}</span>
             ${badgeHtml}
           </button>

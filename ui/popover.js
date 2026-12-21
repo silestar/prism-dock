@@ -247,6 +247,14 @@ function renderPopover(data) {
   const plugin = prof.app_plugin;
   const color = plugin?.color || '#3b82f6';
   badgeEl.textContent = plugin?.badge || (prof.app_id || 'WEB').toUpperCase();
+  if (plugin?.icon_url) {
+    const img = document.createElement('img');
+    img.className = 'plugin-ico';
+    img.src = plugin.icon_url;
+    img.alt = '';
+    img.onerror = () => img.remove();
+    badgeEl.prepend(img);
+  }
   badgeEl.style.color = color;
   badgeEl.style.borderColor = `${color}55`;
   badgeEl.style.background = `${color}1f`;
