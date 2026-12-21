@@ -908,6 +908,14 @@ body.embedded-split .sidebar {
   flex-direction: column;
   gap: 6px;
 }
+.id-detail-notes {
+  margin-bottom: 4px;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .id-detail-meta {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -1320,6 +1328,18 @@ body.embedded-split .sidebar {
   font-size: var(--fs-sm);
   color: var(--text-2);
   margin-top: -8px;
+}
+.launch-notes {
+  max-width: 520px;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  line-height: 1.5;
+  text-align: center;
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .launch-kv {
   width: 100%;
@@ -3006,6 +3026,14 @@ body.drawer-page {
   flex-shrink: 0;
 }
 .ov-card-sub {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ov-card-notes {
+  margin-top: 2px;
   font-size: var(--fs-xs);
   color: var(--text-3);
   white-space: nowrap;
