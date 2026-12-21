@@ -653,6 +653,7 @@ async function refreshBootstrap(silent = false) {
   state.autoCheckUpdate = data.settings?.auto_check_update !== false;
   state.updateProxyId = data.settings?.update_proxy_id || '';
   state.updateCustomProxy = data.settings?.update_custom_proxy || '';
+  state.pluginPermissionMode = data.settings?.plugin_permission_mode === 'enforce' ? 'enforce' : 'warn';
   state.pinnedProfileIds = Array.isArray(data.settings?.pinned_profile_ids)
     ? data.settings.pinned_profile_ids.map(String)
     : [];

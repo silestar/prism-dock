@@ -3820,6 +3820,24 @@ img,
   box-shadow: var(--shadow-sm);
 }
 
+.plugin-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.plugin-perm-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.plugin-perm-mode-label {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
 .about-hero {
   display: flex;
   align-items: center;

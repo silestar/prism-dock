@@ -1142,6 +1142,12 @@ class LocalApiServer:
                             rt.db.set_setting("close_action", norm)
                             rt.db.set_setting("minimize_to_tray", norm == "tray")
                             continue
+                        if key == "plugin_permission_mode":
+                            mode = str(v or "").strip().lower()
+                            if mode not in ("warn", "enforce"):
+                                raise ValueError("plugin_permission_mode must be 'warn' or 'enforce'")
+                            rt.db.set_setting(key, mode)
+                            continue
                         if key == "minimize_to_tray" and not has_close_action:
                             flag = bool(v)
                             rt.db.set_setting("minimize_to_tray", flag)
@@ -1263,6 +1269,8 @@ class LocalApiServer:
             raw["embedded_sidebar_open"] = True
         if "embedded_drawer_pinned" not in raw:
             raw["embedded_drawer_pinned"] = False
+        if raw.get("plugin_permission_mode") not in ("warn", "enforce"):
+            raw["plugin_permission_mode"] = "warn"
         if not isinstance(raw.get("pinned_profile_ids"), list):
             raw["pinned_profile_ids"] = []
         return raw

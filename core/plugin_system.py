@@ -18,6 +18,23 @@ from typing import Any
 
 from core.database import PrismDatabase
 from core.paths import PrismPaths
+from core.plugin_api import (
+    DEFAULT_PERMISSION_MODE,
+    PERMISSION_MODE_SETTING,
+    CookiesAPI,
+    DatabaseShim,
+    PermissionGate,
+    PluginAudit,
+    ProfilesAPI,
+    QuotasAPI,
+    RelaysAPI,
+    SecretsGate,
+    PluginPathsView,
+    SettingsAPI,
+    filter_legacy_setting_keys,
+    gated_callable,
+    plugin_workspace_dir,
+)
 from core.secrets_store import ScopedSecretsProxy, SecretsVault
 
 # Embedded topbar status pill: how many meters its text may join (spec section 5.7)
@@ -54,6 +71,7 @@ class PluginManifest:
     hooks: tuple[str, ...] = ()
     capabilities: tuple[str, ...] = ()
     permissions: tuple[str, ...] = ()
+    legacy_setting_keys: tuple[str, ...] = ()
     min_prismdock_version: str = ""
     preserve_on_upgrade: tuple[str, ...] = ("settings.json", "workspace/")
     homepage: str = ""
@@ -97,6 +115,7 @@ class PluginManifest:
             "hooks": list(self.hooks),
             "capabilities": list(self.capabilities),
             "permissions": list(self.permissions),
+            "legacy_setting_keys": sorted(filter_legacy_setting_keys(self.legacy_setting_keys)),
             "min_prismdock_version": self.min_prismdock_version,
             "preserve_on_upgrade": list(self.preserve_on_upgrade),
             "homepage": self.homepage,
@@ -125,16 +144,27 @@ class PluginManifest:
 
 @dataclass
 class PluginContext:
-    """Safe capability facade injected into loaded plugins."""
+    """Capability facade injected into loaded plugins.
+
+    Since v1.5 each plugin gets permission-scoped facades (see core/plugin_api.py):
+    `profiles`, `cookies`, `relays`, `quotas`, `settings`, `secrets`, `record_quota`,
+    `get_enriched_profiles`, `open_profile`. `db` is a deprecated shim and attribute
+    access outside the facades is logged as deprecated.
+    """
 
     paths: PrismPaths
-    db: PrismDatabase
+    db: Any
     secrets: Any = None
     profiles: Any = None
     relays: Any = None
     record_quota: Any = None
     get_enriched_profiles: Any = None
     open_profile: Any = None
+    cookies: Any = None
+    quotas: Any = None
+    settings: Any = None
+    permissions: tuple[str, ...] = ()
+    workspace_dir: Path | None = None
 
 
 class BasePlugin(ABC):
@@ -322,6 +352,8 @@ class PluginRegistry:
         self.paths = paths
         self.db = db
         self._records: dict[str, LoadedPluginRecord] = {}
+        self._audits: dict[str, PluginAudit] = {}
+        self._gates: dict[str, PermissionGate] = {}
         self._context = PluginContext(
             paths=paths,
             db=db,
@@ -349,11 +381,62 @@ class PluginRegistry:
         if open_profile is not None:
             self._context.open_profile = open_profile
         for rec in self._records.values():
-            if rec.instance is not None and rec.instance.context is not None:
-                if get_enriched_profiles is not None:
-                    rec.instance.context.get_enriched_profiles = get_enriched_profiles
-                if open_profile is not None:
-                    rec.instance.context.open_profile = open_profile
+            ctx = rec.instance.context if rec.instance is not None else None
+            if ctx is None:
+                continue
+            gate = self._gates.get(rec.manifest.id)
+            if get_enriched_profiles is not None:
+                ctx.get_enriched_profiles = (
+                    gated_callable(get_enriched_profiles, gate, "profiles:read", "get_enriched_profiles")
+                    if gate is not None
+                    else get_enriched_profiles
+                )
+            if open_profile is not None:
+                ctx.open_profile = (
+                    gated_callable(open_profile, gate, "profiles:read", "open_profile")
+                    if gate is not None
+                    else open_profile
+                )
+
+    def permission_mode(self) -> str:
+        try:
+            val = str(self.db.get_setting(PERMISSION_MODE_SETTING, DEFAULT_PERMISSION_MODE) or "")
+        except Exception:  # noqa: BLE001
+            val = ""
+        return val if val in ("warn", "enforce") else DEFAULT_PERMISSION_MODE
+
+    def get_audit(self, plugin_id: str) -> dict[str, Any]:
+        audit = self._audits.get(plugin_id)
+        return audit.to_dict() if audit else {"deprecated": {}, "violations": {}, "events": []}
+
+    def _build_plugin_context(self, manifest: PluginManifest) -> PluginContext:
+        audit = self._audits.setdefault(manifest.id, PluginAudit(manifest.id))
+        gate = PermissionGate(manifest.id, manifest.permissions, audit, self.permission_mode)
+        self._gates[manifest.id] = gate
+        base = self._context
+        scoped_secrets = (
+            ScopedSecretsProxy(base.secrets, manifest.id) if isinstance(base.secrets, SecretsVault) else base.secrets
+        )
+        profiles_api = ProfilesAPI(base.profiles, gate, manifest.cookie_domains) if base.profiles is not None else None
+        quotas_api = QuotasAPI(base.db, gate, base.record_quota)
+        settings_api = SettingsAPI(base.db, manifest.id, gate, manifest.legacy_setting_keys)
+        return PluginContext(
+            paths=PluginPathsView(base.paths, gate),
+            db=DatabaseShim(base.db, gate, settings_api, quotas_api),
+            secrets=SecretsGate(scoped_secrets, gate) if scoped_secrets is not None else None,
+            profiles=profiles_api,
+            relays=RelaysAPI(base.relays, gate) if base.relays is not None else None,
+            record_quota=quotas_api.record if base.record_quota is not None else None,
+            get_enriched_profiles=gated_callable(
+                base.get_enriched_profiles, gate, "profiles:read", "get_enriched_profiles"
+            ),
+            open_profile=gated_callable(base.open_profile, gate, "profiles:read", "open_profile"),
+            cookies=CookiesAPI(profiles_api) if profiles_api is not None else None,
+            quotas=quotas_api,
+            settings=settings_api,
+            permissions=tuple(manifest.permissions),
+            workspace_dir=plugin_workspace_dir(base.paths.data_plugins_dir, manifest.id),
+        )
 
     def shutdown(self) -> None:
         """Cleanly unload all active plugins (stops background worker threads)."""
@@ -438,6 +521,9 @@ class PluginRegistry:
                         hooks=tuple(raw.get("hooks", [])),
                         capabilities=tuple(str(x).strip().lower() for x in raw.get("capabilities", []) if str(x).strip()),
                         permissions=tuple(str(x) for x in raw.get("permissions", []) if str(x).strip()),
+                        legacy_setting_keys=tuple(
+                            str(x) for x in raw.get("legacy_setting_keys", []) if str(x).strip()
+                        ),
                         min_prismdock_version=str(raw.get("min_prismdock_version", "")).strip(),
                         preserve_on_upgrade=preserve_tuple,
                         homepage=str(raw.get("homepage", "")).strip(),
@@ -533,21 +619,7 @@ class PluginRegistry:
             instance = factory(record.manifest)
             if not isinstance(instance, BasePlugin):
                 raise TypeError("create_plugin() must return a BasePlugin instance")
-            scoped_secrets = (
-                ScopedSecretsProxy(self._context.secrets, record.manifest.id)
-                if isinstance(self._context.secrets, SecretsVault)
-                else self._context.secrets
-            )
-            plugin_ctx = PluginContext(
-                paths=self._context.paths,
-                db=self._context.db,
-                secrets=scoped_secrets,
-                profiles=self._context.profiles,
-                relays=self._context.relays,
-                record_quota=self._context.record_quota,
-                get_enriched_profiles=self._context.get_enriched_profiles,
-                open_profile=self._context.open_profile,
-            )
+            plugin_ctx = self._build_plugin_context(record.manifest)
             instance.on_load(plugin_ctx)
             record.instance = instance
             record.load_error = None
@@ -580,7 +652,13 @@ class PluginRegistry:
         for rec in self._records.values():
             if target_app and target_app != "ALL" and rec.manifest.target_app != target_app:
                 continue
-            out.append(rec.to_dict())
+            item = rec.to_dict()
+            audit = self.get_audit(rec.manifest.id)
+            item["api_audit"] = {
+                "deprecated": sorted(audit["deprecated"]),
+                "violations": sorted(audit["violations"]),
+            }
+            out.append(item)
         return out
 
     def list_app_providers(self, *, enabled_only: bool = True) -> list[dict[str, Any]]:
