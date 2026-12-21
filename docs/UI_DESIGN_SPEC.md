@@ -147,3 +147,9 @@
    - 每个 `short_value` 建议 ≤ 8 个字符（如 `5h 82%`、`余 1.2k`），不要放完整句子、单位说明或时间戳；完整信息放 `value_text` / `detail`，由悬停卡片展示。
    - 底座渲染：胶囊最大宽度 220px，文字超出以省略号截断，圆点与进度条不压缩；胶囊永远不会盖住右侧操作按钮。
    - 顶栏中部宽度不足时的收缩顺序：中部 ≤ 620px 时隐藏出口/时区小标签 → 身份名截断（至少保留 3 个字宽）→ 胶囊文字截断 → 中部 ≤ 380px 时隐藏进度条；顶栏 < 860px 时右侧「复制链接 / 插件抽屉 / 管理台 / 关闭」只显示图标（tooltip 保留完整说明）。
+   - 悬停额度卡片高度：底座在渲染后与数据变化时测量内容（`ResizeObserver`），按实际高度调整浮卡，最小 120px、最大 480px（`POPOVER_MAX_CSS_HEIGHT`），超出部分在卡片内滚动，内容不足时不留空白、不出现滚动条。插件无需声明高度；若渲染进浮卡的内容会异步变化，可调用 `window.PrismPopover.fit()`、`postMessage({type: 'prismdock-popover-fit'})` 或向 `BroadcastChannel('prismdock_popover')` 发 `{type: 'fit'}` 请求重新适配。
+
+8. **插件图片图标（`icon_image` / `drawer_icon_image`）**：
+   - 插件可在 manifest 声明包内图片替换 emoji：`icon_image`（插件中心、工作台标题、Rail、内置顶栏应用徽章与浮卡徽章、抽屉标签的默认图标）、`drawer_icon_image`（只覆盖抽屉标签），`overview_drawer` / `profile_drawer` 里也可写 `icon_image` 按作用域区分。
+   - 格式 `svg` / `png` / `webp`，文件 ≤ 64 KB，路径必须在插件目录内；位图请提供 32×32（显示为 16px，Rail 与插件中心 20px）。SVG 以 `<img>` 渲染并带 CSP 沙箱，内部脚本与外链不会执行。
+   - 回退顺序：图片无效或加载失败 → `drawer_icon` / `ui_icon` emoji → 🧩。图标随插件包一起计入 SHA-256 与 Ed25519 签名，无需单独签名。

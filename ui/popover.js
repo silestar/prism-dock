@@ -121,16 +121,30 @@ function renderSwitcherPopover(data) {
   }
   syncEl.textContent = '点击即可秒切 · Alt+S 呼出';
   relayEl.textContent = 'Esc 关闭';
-  requestAnimationFrame(fitSwitcherHeight);
+  schedulePopoverFit();
 }
 
 // Show about five identities, scroll the rest; fewer than five → shrink to fit.
 const SWITCHER_VISIBLE_ITEMS = 5;
-async function fitSwitcherHeight() {
+// Quota / plugin status popover: grow with content up to this height (CSS px), then scroll inside.
+// Keep in sync with HybridShell.resize_popover's clamp (spec 5.7).
+const POPOVER_MAX_HEIGHT = 480;
+let popCurrentMode = 'quota';
+
+// Natural height of a flex column's children (independent of the current window size)
+function naturalChildrenHeight(el) {
+  const kids = [...el.children].filter((c) => c.offsetParent !== null);
+  if (!kids.length) return 0;
+  const gap = parseFloat(getComputedStyle(el).rowGap || getComputedStyle(el).gap) || 0;
+  return kids.reduce((sum, c) => sum + c.offsetHeight, 0) + gap * (kids.length - 1);
+}
+
+async function fitPopoverHeight() {
   const card = document.getElementById('popCard');
+  const meters = document.getElementById('popMeters');
+  if (!card || !meters) return;
   const list = document.querySelector('.pop-switch-list');
-  if (!card) return;
-  if (list) {
+  if (popCurrentMode === 'switcher' && list) {
     const items = list.querySelectorAll('.pop-sw-item');
     if (items.length > SWITCHER_VISIBLE_ITEMS) {
       const cut = items[SWITCHER_VISIBLE_ITEMS];
@@ -146,20 +160,60 @@ async function fitSwitcherHeight() {
   const kids = [...card.children].filter((el) => el.offsetParent !== null);
   let h = padY + gap * Math.max(0, kids.length - 1) + 2;
   for (const el of kids) {
-    if (el.id === 'popMeters' && list) {
+    if (el !== meters) {
+      h += el.offsetHeight;
+    } else if (popCurrentMode === 'switcher' && list) {
       // the list may be squeezed by the current window; use its natural (capped) height
       const cap = parseFloat(list.style.maxHeight) || Infinity;
       h += Math.min(list.scrollHeight, cap);
     } else {
-      h += el.id === 'popMeters' ? el.scrollHeight : el.offsetHeight;
+      h += naturalChildrenHeight(meters);
     }
   }
-  h = Math.ceil(h);
+  h = Math.ceil(Math.min(h, POPOVER_MAX_HEIGHT));
   if (Math.abs(h - window.innerHeight) < 2) return;
   try {
     await popApi('POST', '/api/embedded/popover/fit', { height: h });
   } catch {}
 }
+
+// Coalesce refits: content renders, late font/image loads, and plugin-requested refits
+let popFitQueued = false;
+function schedulePopoverFit() {
+  if (popFitQueued) return;
+  popFitQueued = true;
+  requestAnimationFrame(() => {
+    popFitQueued = false;
+    fitPopoverHeight();
+  });
+}
+// Kept for older callers
+const fitSwitcherHeight = schedulePopoverFit;
+
+// Plugin fit hook: anything rendered into the popover can ask for a refit with
+// window.PrismPopover.fit(), postMessage({type: 'prismdock-popover-fit'}),
+// or a BroadcastChannel('prismdock_popover') message {type: 'fit'}.
+window.PrismPopover = { fit: schedulePopoverFit };
+window.addEventListener('message', (e) => {
+  if (e?.data && e.data.type === 'prismdock-popover-fit') schedulePopoverFit();
+});
+popChannel?.addEventListener('message', (e) => {
+  if (e?.data && e.data.type === 'fit') schedulePopoverFit();
+});
+(() => {
+  const meters = document.getElementById('popMeters');
+  if (!meters) return;
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => schedulePopoverFit());
+    const observeKids = () => [...meters.children].forEach((c) => ro.observe(c));
+    observeKids();
+    new MutationObserver(() => {
+      ro.disconnect();
+      observeKids();
+      schedulePopoverFit();
+    }).observe(meters, { childList: true });
+  }
+})();
 
 async function switchToProfile(profileId) {
   if (!profileId) return;
@@ -171,6 +225,7 @@ async function switchToProfile(profileId) {
 
 function renderPopover(data) {
   if (data.theme) applyPopoverTheme(data.theme);
+  popCurrentMode = data.popover_mode === 'switcher' ? 'switcher' : 'quota';
   if (data.popover_mode === 'switcher') {
     renderSwitcherPopover(data);
     return;
@@ -185,12 +240,21 @@ function renderPopover(data) {
 
   if (!prof) {
     metersEl.innerHTML = '<div class="pop-empty">当前没有活跃的内置会话</div>';
+    schedulePopoverFit();
     return;
   }
 
   const plugin = prof.app_plugin;
   const color = plugin?.color || '#3b82f6';
   badgeEl.textContent = plugin?.badge || (prof.app_id || 'WEB').toUpperCase();
+  if (plugin?.icon_url) {
+    const img = document.createElement('img');
+    img.className = 'plugin-ico';
+    img.src = plugin.icon_url;
+    img.alt = '';
+    img.onerror = () => img.remove();
+    badgeEl.prepend(img);
+  }
   badgeEl.style.color = color;
   badgeEl.style.borderColor = `${color}55`;
   badgeEl.style.background = `${color}1f`;
@@ -256,6 +320,7 @@ function renderPopover(data) {
   }
 
   relayEl.textContent = data.relay_label || '';
+  schedulePopoverFit();
 }
 
 async function refreshPopover() {

@@ -40,6 +40,39 @@ from core.secrets_store import ScopedSecretsProxy, SecretsVault
 # Embedded topbar status pill: how many meters its text may join (spec section 5.7)
 TOPBAR_PILL_MAX_METERS = 2
 
+# Plugin image icons (spec: plugin UI contract): small in-package files replacing the emoji
+PLUGIN_ICON_EXTS = frozenset({".svg", ".png", ".webp"})
+PLUGIN_ICON_MAX_BYTES = 64 * 1024
+
+
+def resolve_plugin_icon_path(plugin_dir: Path | None, rel_path: str) -> Path | None:
+    """Return the icon file if `rel_path` is a valid in-package svg/png/webp under the size cap."""
+    rel = str(rel_path or "").strip().replace("\\", "/").lstrip("/")
+    if not rel or plugin_dir is None:
+        return None
+    root = Path(plugin_dir).resolve()
+    candidate = (root / rel).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    if candidate.suffix.lower() not in PLUGIN_ICON_EXTS or not candidate.is_file():
+        return None
+    try:
+        if candidate.stat().st_size > PLUGIN_ICON_MAX_BYTES:
+            return None
+    except OSError:
+        return None
+    return candidate
+
+
+def plugin_icon_url(manifest: "PluginManifest", rel_path: str) -> str:
+    """Local URL of a valid icon image, or "" so the UI falls back to the emoji."""
+    if not resolve_plugin_icon_path(manifest.plugin_dir, rel_path):
+        return ""
+    rel = str(rel_path).strip().replace("\\", "/").lstrip("/")
+    return f"/plugin-ui/{manifest.id}/{rel}?v={manifest.version}"
+
 
 def _tone_for_used_pct(used_pct: float | int | None) -> str:
     if used_pct is None:
@@ -82,10 +115,12 @@ class PluginManifest:
     ui_entry: str = ""
     ui_label: str = ""
     ui_icon: str = "🧩"
+    icon_image: str = ""  # in-package svg/png/webp; replaces ui_icon / drawer_icon when valid
     drawer_entry: str = ""
     drawer_mode: str = ""  # "tab" | "box" | "" (auto: tab if drawer_entry else box)
     drawer_label: str = ""
     drawer_icon: str = ""
+    drawer_icon_image: str = ""
     drawer_height: int = 0
     drawer_scopes: tuple[str, ...] = ("overview", "profile")
     overview_drawer: dict[str, Any] = field(default_factory=dict)
@@ -126,10 +161,12 @@ class PluginManifest:
             "ui_entry": self.ui_entry,
             "ui_label": self.ui_label or self.name,
             "ui_icon": self.ui_icon or "🧩",
+            "icon_url": plugin_icon_url(self, self.icon_image),
             "drawer_entry": self.drawer_entry,
             "drawer_mode": self.drawer_mode or ("tab" if self.drawer_entry else "box"),
             "drawer_label": self.drawer_label or self.ui_label or self.name,
             "drawer_icon": self.drawer_icon or self.ui_icon or "🧩",
+            "drawer_icon_url": plugin_icon_url(self, self.drawer_icon_image) or plugin_icon_url(self, self.icon_image),
             "drawer_height": self.drawer_height,
             "drawer_scopes": list(self.drawer_scopes),
             "overview_drawer": dict(self.overview_drawer),
@@ -534,10 +571,12 @@ class PluginRegistry:
                         ui_entry=str(raw.get("ui_entry", "")).strip(),
                         ui_label=str(raw.get("ui_label", "")).strip(),
                         ui_icon=str(raw.get("ui_icon", "🧩")).strip() or "🧩",
+                        icon_image=str(raw.get("icon_image", "")).strip(),
                         drawer_entry=str(raw.get("drawer_entry", "")).strip(),
                         drawer_mode=str(raw.get("drawer_mode", "")).strip().lower(),
                         drawer_label=str(raw.get("drawer_label", "")).strip(),
                         drawer_icon=str(raw.get("drawer_icon", "")).strip(),
+                        drawer_icon_image=str(raw.get("drawer_icon_image", "")).strip(),
                         drawer_height=int(raw.get("drawer_height", 0) or 0),
                         drawer_scopes=norm_scopes,
                         overview_drawer=ov_drawer,
@@ -568,7 +607,16 @@ class PluginRegistry:
     def get_plugin_ui_asset(self, plugin_id: str, rel_path: str = "") -> Path | None:
         """Resolve a safe static UI asset inside an active plugin's directory."""
         rec = self._records.get(plugin_id)
-        if not rec or not rec.enabled or rec.manifest.plugin_dir is None:
+        if not rec or rec.manifest.plugin_dir is None:
+            return None
+        if not rec.enabled:
+            # Disabled plugins still show their declared icon in the plugin center
+            m = rec.manifest
+            declared = {m.icon_image, m.drawer_icon_image}
+            declared |= {str(m.overview_drawer.get("icon_image") or ""), str(m.profile_drawer.get("icon_image") or "")}
+            clean = str(rel_path or "").strip().lstrip("/")
+            if clean and clean in {d.strip().lstrip("/") for d in declared if d}:
+                return resolve_plugin_icon_path(m.plugin_dir, clean)
             return None
         default_entry = (
             rec.manifest.ui_entry
@@ -959,6 +1007,18 @@ class PluginRegistry:
                 or m.ui_icon
                 or "🧩"
             ).strip()
+            scope_icon_url = ""
+            for cand in (
+                panel.get(f"{clean_scope}_icon_image"),
+                scope_cfg.get("icon_image"),
+                panel.get("drawer_icon_image"),
+                m.drawer_icon_image,
+                m.icon_image,
+            ):
+                if cand:
+                    scope_icon_url = plugin_icon_url(m, str(cand))
+                    if scope_icon_url:
+                        break
             scope_height = int(
                 panel.get(f"{clean_scope}_height")
                 or scope_cfg.get("height")
@@ -986,6 +1046,8 @@ class PluginRegistry:
             panel["drawer_entry"] = scope_entry
             panel["drawer_label"] = scope_label
             panel["drawer_icon"] = scope_icon
+            panel["drawer_icon_url"] = scope_icon_url
+            panel.setdefault("ui_icon_url", plugin_icon_url(m, m.icon_image))
             panel["drawer_height"] = scope_height
             panel["drawer_mode"] = explicit_mode
             panel.setdefault("ui_entry", m.ui_entry)

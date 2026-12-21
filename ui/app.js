@@ -900,7 +900,7 @@ function renderHeaderStatus() {
         }
         return `
           <button type="button" class="rail-item" onclick="openPluginWorkbench('${escapeHtml(p.id)}')" title="${escapeHtml(p.ui_label || p.name)}">
-            <svg class="i lg"><use href="${icoSym}"/></svg>
+            ${p.icon_url ? window.prismPluginIconHtml(p.icon_url, '', 'rail-ico-img') : `<svg class="i lg"><use href="${icoSym}"/></svg>`}
             <span>${escapeHtml(shortName)}</span>
             ${badgeHtml}
           </button>
@@ -958,6 +958,7 @@ function renderSidebarRow(p, shortcutIndex) {
   const detailHtml = sel
     ? `
       <div class="id-row-detail" onclick="event.stopPropagation()">
+        ${profileNotesHtml(p, 'id-detail-notes')}
         <div class="id-detail-meta">
           <span>${p.app_id ? `${escapeHtml(p.app_id.toUpperCase())} · ` : ''}${escapeHtml(netLabel)}</span>
           ${Number(p.storage?.reclaimable_mb || 0) > 0 ? `<span>${Number(p.storage.reclaimable_mb).toFixed(1)} MB</span>` : ''}
@@ -979,6 +980,7 @@ function renderSidebarRow(p, shortcutIndex) {
     <div
       class="id-row ${sel ? 'selected' : ''}"
       data-profile-id="${escapeHtml(p.id)}"
+      ${profileNotesText(p) ? `title="${escapeHtml(`备注：${profileNotesText(p)}`)}"` : ''}
       onclick="selectProfile('${escapeHtml(p.id)}')"
       oncontextmenu="openProfileContextMenu(event, '${escapeHtml(p.id)}')"
     >
@@ -1002,6 +1004,17 @@ function renderSidebarRow(p, shortcutIndex) {
       ${detailHtml}
     </div>
   `;
+}
+
+function profileNotesText(p) {
+  return String(p?.notes || '').trim();
+}
+
+// Identity notes: one muted line (cards) or up to three lines (workspace), full text on hover
+function profileNotesHtml(p, cls) {
+  const notes = profileNotesText(p);
+  if (!notes) return '';
+  return `<div class="${cls}" title="${escapeHtml(notes)}">${escapeHtml(notes)}</div>`;
 }
 
 function renderSidebar() {
@@ -1443,6 +1456,7 @@ function renderOverviewWorkspace() {
               <div style="min-width:0;">
                 <div class="ov-card-name">${escapeHtml(p.name)} ${pinned ? '<span style="color:var(--accent-text);font-size:var(--fs-xs);">★</span>' : ''}</div>
                 <div class="ov-card-sub">${escapeHtml(p.email || relayText)}</div>
+                ${profileNotesHtml(p, 'ov-card-notes')}
               </div>
             </div>
             ${Number(mb) > 0 ? `<span class="ov-card-size">${mb} MB</span>` : ''}
@@ -1644,7 +1658,7 @@ function renderWorkspace() {
       <div class="id-av" style="width:28px;height:28px;border-radius:7px;font-size:var(--fs-xs);background:${avBg}">
         ${escapeHtml(avTxt)}
       </div>
-      <strong class="ws-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</strong>
+      <strong class="ws-name" title="${escapeHtml(profileNotesText(p) ? `${p.name}\n备注：${profileNotesText(p)}` : p.name)}">${escapeHtml(p.name)}</strong>
       <span class="ws-addr-pill" title="${escapeHtml(targetUrl)}">
         <svg class="i" style="width:12px;height:12px;opacity:.7;"><use href="#i-globe"/></svg>
         <span>${escapeHtml(targetUrl)}</span>
@@ -1709,6 +1723,7 @@ function renderWorkspace() {
         <div class="launch-av" style="background:${avBg}">${escapeHtml(avTxt)}</div>
         <div class="launch-title">${escapeHtml(p.name)}</div>
         <div class="launch-sub">${escapeHtml(p.email || targetUrl)}</div>
+        ${profileNotesHtml(p, 'launch-notes')}
         <div class="launch-kv">
           <div class="launch-kv-cell"><span>隔离模式</span><b>${getEngineLabel(p.engine_id)}</b></div>
           <div class="launch-kv-cell"><span>网络出口</span><b>${escapeHtml(relayDesc)}</b></div>
@@ -1733,6 +1748,7 @@ function renderWorkspace() {
         <div class="launch-av" style="background:${avBg}">${escapeHtml(avTxt)}</div>
         <div class="launch-title">${escapeHtml(p.name)} · 内置容器运行中</div>
         <div class="launch-sub">独立 WebView2 Cookie 与指纹容器已激活 · 支持秒切与静默休眠</div>
+        ${profileNotesHtml(p, 'launch-notes')}
         <div class="launch-cta-row">
           <button type="button" class="btn btn-primary btn-lg" onclick="openEmbeddedProfile('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-zap"/></svg>切入实时内置窗口</button>
           <button type="button" class="btn btn-lg" onclick="refreshPanels(true)">↻ 同步插件状态</button>
@@ -1750,6 +1766,7 @@ function renderWorkspace() {
         <div class="launch-av" style="background:${avBg}">${escapeHtml(avTxt)}</div>
         <div class="launch-title">${escapeHtml(p.name)} · 独立浏览器运行中</div>
         <div class="launch-sub">已通过独立 C++ 防指纹 Chromium 进程隔离运行（启动页：${escapeHtml(startUrlsList.join(', '))}）</div>
+        ${profileNotesHtml(p, 'launch-notes')}
         <div class="launch-cta-row">
           <button type="button" class="btn btn-green btn-lg" onclick="focusProfile('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-focus"/></svg>置顶并右半屏贴齐</button>
           <button type="button" class="btn btn-lg" onclick="openProfileModal('${escapeHtml(p.id)}')">编辑配置</button>

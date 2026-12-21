@@ -477,6 +477,7 @@ function renderPluginModal() {
         <div class="plugin-row">
           <div>
             <div style="font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
+              ${p.icon_url ? window.prismPluginIconHtml(p.icon_url, '', 'plugin-ico plugin-ico-lg') : ''}
               <span>${escapeHtml(p.name)}</span>
               ${p.kind === 'app' ? '<span class="meta-tag ok">应用提供者</span>' : '<span class="meta-tag">功能扩展</span>'}
               ${p.source === 'builtin' ? '<span class="meta-tag">内置</span>' : p.signature_verified ? '<span class="meta-tag sig-ok"><svg class="i"><use href="#i-shield"/></svg>官方签名</span>' : '<span class="meta-tag">用户安装</span>'}
@@ -790,7 +791,7 @@ async function openPluginWorkbench(pluginId, extraParams = {}) {
   activeWorkbenchPluginId = pluginId;
   const titleEl = document.getElementById('pluginWorkbenchTitle');
   if (titleEl) {
-    titleEl.textContent = `${p.ui_icon || '🧩'} ${p.ui_label || p.name} · v${p.version}`;
+    titleEl.innerHTML = `${window.prismPluginIconHtml(p.icon_url, p.ui_icon || '🧩')}<span>${escapeHtml(p.ui_label || p.name)} · v${escapeHtml(p.version)}</span>`;
   }
   const eff = state.themePref === 'system' ? (systemMedia.matches ? 'dark' : 'light') : state.themePref;
   const frame = document.getElementById('pluginWorkbenchFrame');
