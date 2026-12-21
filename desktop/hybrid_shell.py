@@ -48,6 +48,9 @@ from desktop.win32_helpers import (
 _load_clr_webview2 = load_clr_webview2
 
 
+# Floating popover height cap in CSS px (spec 5.7); popover.js scrolls inside beyond this
+POPOVER_MAX_CSS_HEIGHT = 480
+
 class HybridDesktopShell:
     """Single-window WinForms + multi-CoreWebView2Environment host controller."""
 
@@ -446,7 +449,7 @@ class HybridDesktopShell:
                 scale = float(self._form.DeviceDpi) / 96.0
             except Exception:
                 scale = 1.0
-            css_h = max(120, min(520, int(height)))
+            css_h = max(120, min(POPOVER_MAX_CSS_HEIGHT, int(height)))
             pop_h = int(round(css_h * scale))
             work = self._net["Screen"].FromControl(self._form).WorkingArea
             py = min(int(pf.Top), max(work.Top + 8, work.Bottom - pop_h - 8))
@@ -748,13 +751,16 @@ class HybridDesktopShell:
 
         if mode == "switcher":
             pop_w = int(round(332 * scale))
-            est_h = max(140, min(520, int(explicit_height or 280)))
+            est_h = max(140, min(POPOVER_MAX_CSS_HEIGHT, int(explicit_height or 280)))
         else:
             pop_w = int(round(344 * scale))
-            est_h = (
-                int(explicit_height)
-                if explicit_height > 0
-                else (112 + max(1, min(4, int(meter_count))) * 76)
+            # Initial guess only; popover.js measures the rendered content and calls resize_popover
+            est_h = max(
+                120,
+                min(
+                    POPOVER_MAX_CSS_HEIGHT,
+                    int(explicit_height) if explicit_height > 0 else (112 + max(1, min(4, int(meter_count))) * 76),
+                ),
             )
         pop_h = int(round(est_h * scale))
 
