@@ -24,7 +24,7 @@
 
 ### 身份运行中的写入规则（v1.5.1 起）
 
-身份运行中（独立浏览器会话含启动中，或内置 WebView2 会话存在）时，`context.profiles.update_profile()` **只允许改 `tags`、`notes`**；其他任何字段（名称、代理、语言、时区、入口网址等）一律抛出 `ProfileRunningError`（`ValueError` 子类，`code = "profile_running"`），整次更新不生效，停止该身份后再写即可。这是闭合白名单，新字段默认也受限。与存储值相同的字段（例如把读出的档案原样回写）不算改动。
+身份运行中（独立浏览器会话含启动中，或内置 WebView2 会话存在）时，`context.profiles.update_profile()` **只允许改 `tags`、`notes`**；其他任何字段（名称、代理、语言、时区、入口网址等）一律抛出 `ProfileRunningError`（`ValueError` 子类，`code = "profile_running"`），整次更新不生效，停止该身份后再写即可。这是闭合白名单，新字段默认也受限。与存储值相同的字段（例如把读出的档案原样回写，或只差首尾空格 / 网址缺 `https://` / 标签写成逗号串这类规范化后相同的值）不算改动。运行中允许的写入只落 `tags` / `notes` 本身，不会重算任何派生字段（`apps`、`accept_lang`、`project` 等保持原样）。
 
 - 标签、备注只影响展示、不参与启动，所以自动打标 / 计数类插件运行中照常可用。
 - 用户在界面或 API 上的编辑、删除与批量改标签 / 换代理更严格：运行中一律拒绝（批量跳过并给出原因）。
@@ -83,7 +83,7 @@
 
 v1.5.1 新增的 `icon_url`、`description_md`、`changelog_history`、`cookie_domains`、`author`、`ui_icon` 全部可选，旧目录不受影响。目录内容一律按不可信数据处理：
 
-- `icon_url`：只收 `https://`，且与该插件源目录地址或该项 `download_url` **同源**（协议 + 主机 + 端口）。宿主后端在首次显示时经「下载与更新网络通道」（`update_proxy_id` / `update_custom_proxy`）下载，不跟随重定向，按魔数校验 png / webp / svg 且不超过 64 KB 后缓存到 `data/cache/catalog_icons/`；界面只加载本地 `/catalog-icon/<token>`，SVG 带与插件图标相同的 CSP 沙箱响应头。打开详情不会直连第三方。任何一步不合规或失败都回退 `ui_icon` → 🧩，且本次运行不再重试。
+- `icon_url`：只收 `https://`、端口 443，不得含用户信息（`user@`）、反斜杠、空白或控制字符，且必须与**该插件源的目录地址同源**（协议 + 主机 + 端口；主机按 IDNA 规范化、去掉末尾的点后比较；插件自有更新源以其 `update_url` 为目录地址）。`download_url` 不作为图标的可信来源。主机是 IP 字面量时必须是公网地址。宿主后端在首次显示时经「下载与更新网络通道」（`update_proxy_id` / `update_custom_proxy`）下载：配置了代理时依次尝试各代理（非 200 / 超限换下一个），不回退直连；直连仅在用户选择直连或没有任何代理时使用，此时先解析域名，所有地址都必须是公网地址（拒绝回环 / 私网 / 链路本地 / 保留段），并把连接固定到校验过的地址（TLS 仍按域名校验证书），防 DNS 重绑定。不跟随重定向，按魔数校验 png / webp / svg（允许 XML 声明、注释和不带内部子集的 DOCTYPE 开头）且不超过 64 KB 后缓存到 `data/cache/catalog_icons/`；界面只加载本地 `/catalog-icon/<token>`，SVG 带与插件图标相同的 CSP 沙箱响应头。打开详情不会直连第三方。任何一步不合规或失败都回退 `ui_icon` → 🧩；失败记 10 分钟后再试，成功的缓存 7 天后刷新（刷新失败继续用旧图），登记表与磁盘缓存均有上限。
 - `description_md`：超过 8000 字截断并提示。界面先整体转义 HTML，再只渲染标题、段落、列表、粗体、行内代码和链接；链接只允许 `https://`，由宿主交给系统浏览器打开；不渲染图片与原始 HTML。
 - `changelog_history`：`[{"version": "1.2.0", "date": "2026-12-20", "notes": "纯文本"}]`，最多展示 10 条，`notes` 不超过 2000 字；`version` / `notes` 缺失或类型不对、`date` 不是字符串的条目忽略。
 
