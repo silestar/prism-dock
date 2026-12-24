@@ -22,6 +22,26 @@
 
 `profiles:write` 包含 `profiles:read`；`relays:write` 包含 `relays:read`。
 
+### 身份运行中的写入规则（v1.5.1 起）
+
+身份运行中（独立浏览器会话含启动中，或内置 WebView2 会话存在）时，`context.profiles.update_profile()` **只允许改 `tags`、`notes`**；其他任何字段（名称、代理、语言、时区、入口网址等）一律抛出 `ProfileRunningError`（`ValueError` 子类，`code = "profile_running"`），整次更新不生效，停止该身份后再写即可。这是闭合白名单，新字段默认也受限。与存储值相同的字段（例如把读出的档案原样回写）不算改动。
+
+- 标签、备注只影响展示、不参与启动，所以自动打标 / 计数类插件运行中照常可用。
+- 用户在界面或 API 上的编辑、删除与批量改标签 / 换代理更严格：运行中一律拒绝（批量跳过并给出原因）。
+- 判定与写入在同一把按身份的锁里完成，启动时先登记「启动中」，不存在先查后写的竞态。
+
+### 权限分级（插件商店与安装确认）
+
+插件中心按下表给每条权限显示中文说明和风险等级（数据源是 `core/plugin_api.py` 的 `PERMISSION_CATALOG`，前端经 `/api/bootstrap` 的 `plugin_permission_catalog` 读取，不另存副本）：
+
+| 等级 | 权限 |
+|---|---|
+| 只读 | `profiles:read`、`relays:read`（`proxy:read`）、`quota:subscribe` |
+| 写入 | `profiles:write`、`profiles:write_tags`、`metrics:write`（`quota:write`） |
+| 敏感 | `cookies:read`、`cookies:write`、`secrets:scoped`、`relays:write`（`proxy:write`）、`filesystem:skills_dir`（`skills:write`）、`network` |
+
+表外的权限名一律按「敏感」显示，原样展示权限名并标「未知权限」。声明了 `cookies:read` / `cookies:write` 时会同时列出 manifest 的 `cookie_domains`；为空时显示「未声明域名（读写不到任何 Cookie）」。
+
 只有上表里的权限能通过清单申请。`db:read_global`、`db:write_global`、`core:internal` 是审计标记，写进清单也不生效。
 
 ## 不需要权限的能力
@@ -43,6 +63,48 @@
   - **仅记录**（默认）：越权调用照常执行，插件卡片显示「越权调用 N 项」「旧接口 N 项」，悬停看明细。
   - **拦截**：越权调用抛出 `PluginPermissionError`，不执行。
 - 设置键 `plugin_permission_mode`，取值 `warn` / `enforce`。
+
+## 插件目录（registry.json）字段
+
+插件源的 `registry.json` 根节点为对象，`plugins` 为数组，每项：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `id` / `name` / `version` | 是 | `id` 须符合 `^[a-z0-9][a-z0-9._-]{0,63}$` |
+| `download_url`（或相对路径 `archive`） | 是 | 插件 zip，https |
+| `sha256` / `signature_ed25519` | 否 | 官方签名验签 |
+| `min_prismdock_version` | 否 | 不满足时商店与详情页提示「需要 PrismDock ≥ vX，当前 vY」并禁止安装 |
+| `summary` / `changelog` / `category` / `kind` / `target_app` / `badge` / `color` / `size_bytes` / `permissions` | 否 | 卡片信息；`color` 只接受 `#rgb`～`#rrggbbaa`，`size_bytes` 非整数按 0 |
+| `cookie_domains` | 否 | 字符串数组，与 manifest 一致，用于详情页权限区 |
+| `author` / `ui_icon` | 否 | 作者名（≤80 字）、回退 Emoji（≤8 字符） |
+| `icon_url` | 否 | 见下 |
+| `description_md` | 否 | 见下 |
+| `changelog_history` | 否 | 见下 |
+
+v1.5.1 新增的 `icon_url`、`description_md`、`changelog_history`、`cookie_domains`、`author`、`ui_icon` 全部可选，旧目录不受影响。目录内容一律按不可信数据处理：
+
+- `icon_url`：只收 `https://`，且与该插件源目录地址或该项 `download_url` **同源**（协议 + 主机 + 端口）。宿主后端在首次显示时经「下载与更新网络通道」（`update_proxy_id` / `update_custom_proxy`）下载，不跟随重定向，按魔数校验 png / webp / svg 且不超过 64 KB 后缓存到 `data/cache/catalog_icons/`；界面只加载本地 `/catalog-icon/<token>`，SVG 带与插件图标相同的 CSP 沙箱响应头。打开详情不会直连第三方。任何一步不合规或失败都回退 `ui_icon` → 🧩，且本次运行不再重试。
+- `description_md`：超过 8000 字截断并提示。界面先整体转义 HTML，再只渲染标题、段落、列表、粗体、行内代码和链接；链接只允许 `https://`，由宿主交给系统浏览器打开；不渲染图片与原始 HTML。
+- `changelog_history`：`[{"version": "1.2.0", "date": "2026-12-20", "notes": "纯文本"}]`，最多展示 10 条，`notes` 不超过 2000 字；`version` / `notes` 缺失或类型不对、`date` 不是字符串的条目忽略。
+
+```json
+{
+  "plugins": [
+    {
+      "id": "quota-board",
+      "name": "额度看板",
+      "version": "1.2.0",
+      "download_url": "https://plugins.example.com/quota-board-1.2.0.zip",
+      "min_prismdock_version": "1.5.1",
+      "permissions": ["profiles:read", "cookies:read"],
+      "cookie_domains": ["example.com"],
+      "icon_url": "https://plugins.example.com/icons/quota-board.svg",
+      "description_md": "## 功能\n- 汇总各身份额度\n- [使用说明](https://plugins.example.com/docs/quota-board)",
+      "changelog_history": [{ "version": "1.2.0", "date": "2026-12-20", "notes": "新增按标签筛选" }]
+    }
+  ]
+}
+```
 
 ## 兼容旧版本宿主
 
