@@ -26,6 +26,8 @@ const state = {
   checkingPluginUpdates: false,
   installingPluginKey: null,
   pendingPluginTrust: null,
+  pluginDetail: null, // { id, source: 'catalog' | 'installed' } for the store detail drawer
+  permissionCatalog: null, // backend permission table (plugin_permission_catalog)
   showRegistryEditor: false,
   relays: { total: 0, healthy: 0, degraded: 0, nodes: [], duplicate_exit_groups: [] },
   engines: [],
@@ -295,7 +297,7 @@ async function openModal(id) {
 }
 
 function getTopOpenModalId() {
-  const order = ['batchPromptModal', 'pluginWorkbenchModal', 'profileModal', 'pluginModal', 'settingsModal'];
+  const order = ['batchPromptModal', 'pluginWorkbenchModal', 'profileModal', 'pluginDetailModal', 'pluginModal', 'settingsModal'];
   for (const id of order) {
     if (document.getElementById(id)?.classList.contains('open')) return id;
   }
@@ -666,6 +668,7 @@ async function refreshBootstrap(silent = false) {
   state.relays = data.relays || state.relays;
   state.engines = data.engines || [];
   state.plugins = data.plugins || [];
+  state.permissionCatalog = data.plugin_permission_catalog || state.permissionCatalog;
   state.pluginRegistries = data.plugin_registries || [];
   state.skills = data.skills || [];
 
