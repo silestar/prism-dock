@@ -263,9 +263,45 @@
     return items;
   }
 
+  /* Dangerous batch actions ask first (shared by the palette and the overview batch bar).
+   * Returns the confirmation text, or '' when the action needs none. */
+  function batchConfirmMessage(action, count, extra) {
+    const n = Number(count) || 0;
+    if (action === 'close') return `确定停止已勾选的 ${n} 个身份？未保存的网页内容可能丢失。`;
+    if (action === 'remove_tag') {
+      const tag = cleanTag(extra && extra.tag);
+      return `确定从已勾选的 ${n} 个身份移除标签 #${tag}？运行中的身份会被跳过。`;
+    }
+    return '';
+  }
+
+  /* Keyboard routing for the palette input. IME composition (isComposing / keyCode 229) is
+   * always left to the input method: Enter picks the candidate, arrows move inside the
+   * candidate list, Esc cancels the composition; none of them reaches the palette. */
+  function classifyPaletteKey(ev) {
+    if (!ev) return 'other';
+    if (ev.isComposing || ev.keyCode === 229 || ev.key === 'Process') return 'compose';
+    const key = ev.key;
+    if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && (key === 'P' || key === 'p' || ev.code === 'KeyP')) return 'toggle';
+    if (key === 'Tab') return 'trap';
+    if (key === 'ArrowDown') return 'down';
+    if (key === 'ArrowUp') return 'up';
+    if (key === 'Enter') return 'run';
+    if (key === 'Escape') return 'escape';
+    if (key === 'Backspace') return 'backspace';
+    return 'other';
+  }
+
+  /* The palette state after close / PIN lock: nothing typed, listed or remembered survives. */
+  function blankPaletteState(open) {
+    return { open: Boolean(open), mode: 'root', query: '', activeIndex: 0, flat: [], checking: false };
+  }
+
   /* Everything the palette lists for one render. PIN locked: wipes the recent list and returns
-   * only "解锁" (no identities, no recents, no sub-steps). */
-  function computePaletteView({ locked, mode, query, model, store, tags, nodes }) {
+   * only "解锁" (no identities, no recents, no sub-steps). `checking`: the lock state is being
+   * re-read from the backend, nothing is listed until it is known. */
+  function computePaletteView({ locked, checking, mode, query, model, store, tags, nodes }) {
+    if (checking) return { mode: 'root', sections: [] };
     if (locked) {
       if (store) store.clear();
       return { mode: 'root', sections: visibleCommands({ locked: true, commands: [], recent: [], query }) };
@@ -277,8 +313,11 @@
     return { mode: 'root', sections: visibleCommands({ locked: false, commands: buildCommands(model), recent, query }) };
   }
 
-  const api = {
+  const coreApi = {
     computePaletteView,
+    batchConfirmMessage,
+    classifyPaletteKey,
+    blankPaletteState,
     RECENT_KEY,
     RECENT_MAX,
     UNLOCK_ID,
@@ -291,20 +330,14 @@
     buildTagItems,
     buildRelayItems,
   };
-  root.PrismCommandPaletteCore = api;
+  root.PrismCommandPaletteCore = coreApi;
 
   // ---------------- Browser UI ----------------
 
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
 
-  const ui = {
-    open: false,
-    mode: 'root', // 'root' | 'tag' | 'relay'
-    query: '',
-    activeIndex: 0,
-    flat: [],
-    restoreEmbedded: false,
-  };
+  // mode: 'root' | 'tag' | 'relay'
+  const ui = { ...blankPaletteState(false), restoreEmbedded: false };
   let store = null;
 
   function getStore() {
@@ -353,6 +386,20 @@
         close(true);
       }
     });
+    // Focus trap: the input is the only focusable element; Tab never leaves the dialog
+    el.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Tab') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        el.querySelector('#cmdpInput')?.focus();
+      }
+    });
+    document.addEventListener('focusin', (ev) => {
+      if (!ui.open) return;
+      const t = ev.target;
+      if (t instanceof Node && el.contains(t)) return;
+      el.querySelector('#cmdpInput')?.focus();
+    });
     const input = el.querySelector('#cmdpInput');
     input.addEventListener('input', () => {
       ui.query = input.value;
@@ -400,6 +447,7 @@
   function computeSections() {
     const view = computePaletteView({
       locked: isLocked(),
+      checking: ui.checking,
       mode: ui.mode,
       query: ui.query,
       model: buildModel(),
@@ -416,7 +464,9 @@
     const input = el.querySelector('#cmdpInput');
     const crumb = el.querySelector('#cmdpCrumb');
     const locked = isLocked();
-    input.placeholder = locked
+    input.placeholder = ui.checking
+      ? '正在确认锁定状态…'
+      : locked
       ? '工作台已锁定'
       : ui.mode === 'tag'
         ? '输入标签名，或选择下方现有标签（Esc 返回）'
@@ -444,7 +494,7 @@
         `);
       }
     }
-    if (!ui.flat.length) {
+    if (!ui.flat.length && !ui.checking) {
       html.push(`<div class="cmdp-empty">${ui.mode === 'tag' ? '输入标签名称后回车' : '没有匹配的命令'}</div>`);
     }
     el.querySelector('#cmdpList').innerHTML = html.join('');
@@ -463,42 +513,66 @@
   }
 
   function onInputKeydown(ev) {
-    const key = ev.key;
-    if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (key === 'P' || key === 'p')) {
+    const kind = classifyPaletteKey({
+      key: ev.key,
+      code: ev.code,
+      keyCode: ev.keyCode,
+      isComposing: ev.isComposing,
+      ctrlKey: ev.ctrlKey,
+      metaKey: ev.metaKey,
+      shiftKey: ev.shiftKey,
+      altKey: ev.altKey,
+    });
+    if (kind === 'compose') {
+      // Leave the key to the input method; only keep it away from the app's global shortcuts
+      ev.stopPropagation();
+      return;
+    }
+    if (kind === 'toggle') {
       ev.preventDefault();
       ev.stopPropagation();
       close(true);
       return;
     }
-    if (key === 'ArrowDown' || key === 'ArrowUp') {
+    if (kind === 'trap') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
+    if (kind === 'down' || kind === 'up') {
       ev.preventDefault();
       ev.stopPropagation();
       if (!ui.flat.length) return;
-      const delta = key === 'ArrowDown' ? 1 : -1;
+      const delta = kind === 'down' ? 1 : -1;
       ui.activeIndex = (ui.activeIndex + delta + ui.flat.length) % ui.flat.length;
       highlight();
       return;
     }
-    if (key === 'Enter') {
+    if (kind === 'run') {
       ev.preventDefault();
       ev.stopPropagation();
-      runAt(ui.activeIndex);
+      if (!ui.checking) runAt(ui.activeIndex);
       return;
     }
-    if (key === 'Escape') {
+    if (kind === 'escape') {
       ev.preventDefault();
       ev.stopPropagation();
-      if (ui.mode !== 'root') setMode('root');
-      else close(true);
+      handleEscape();
       return;
     }
-    if (key === 'Backspace' && !ev.target.value && ui.mode !== 'root') {
+    if (kind === 'backspace' && !ev.target.value && ui.mode !== 'root') {
       ev.preventDefault();
       setMode('root');
       return;
     }
     // Every other key stays inside the palette (no Ctrl+K / Ctrl+1..9 / F2 while it is open)
     ev.stopPropagation();
+  }
+
+  function handleEscape() {
+    if (!ui.open) return;
+    if (ui.mode !== 'root') setMode('root');
+    else close(true);
   }
 
   function setMode(mode) {
@@ -511,13 +585,21 @@
     input?.focus();
   }
 
+  // Re-read the PIN state from the backend: it may have auto-locked without the UI knowing
+  async function fetchPinState() {
+    try {
+      const st = await root.api('/api/pin/status');
+      if (st && typeof st === 'object') state.pinLock = { enabled: Boolean(st.enabled), locked: Boolean(st.locked) };
+    } catch {
+      /* keep the last known state */
+    }
+  }
+
   async function open() {
     if (ui.open) return;
     const el = ensureDom();
-    ui.open = true;
-    ui.mode = 'root';
-    ui.query = '';
-    ui.activeIndex = 0;
+    resetUi(true);
+    ui.checking = true;
     el.querySelector('#cmdpInput').value = '';
     if (typeof dismissContextMenus === 'function') dismissContextMenus();
     // The embedded WebView2 is a native control above the HTML UI: hide it while the palette is up
@@ -528,6 +610,27 @@
     render();
     el.classList.add('open');
     setTimeout(() => el.querySelector('#cmdpInput')?.focus(), 0);
+    await fetchPinState();
+    if (!ui.open) return;
+    ui.checking = false;
+    if (isLocked() && typeof renderPinLockOverlay === 'function') renderPinLockOverlay();
+    render();
+  }
+
+  // Wipe everything the palette shows or holds: list, flat items, typed text, crumb
+  function resetUi(open) {
+    Object.assign(ui, blankPaletteState(open));
+    const el = document.getElementById('cmdPalette');
+    if (!el) return;
+    const input = el.querySelector('#cmdpInput');
+    if (input) input.value = '';
+    const crumb = el.querySelector('#cmdpCrumb');
+    if (crumb) {
+      crumb.textContent = '';
+      crumb.style.display = 'none';
+    }
+    const list = el.querySelector('#cmdpList');
+    if (list) list.innerHTML = '';
   }
 
   function restoreEmbeddedIfIdle() {
@@ -546,8 +649,7 @@
   function close(restore) {
     const el = document.getElementById('cmdPalette');
     if (el) el.classList.remove('open');
-    ui.open = false;
-    ui.mode = 'root';
+    resetUi(false);
     if (restore) restoreEmbeddedIfIdle();
   }
 
@@ -652,7 +754,7 @@
         await runBatchAction('launch');
         return;
       case 'batch.close':
-        await runBatchAction('close');
+        await runBatchAction('close'); // runBatchAction asks for confirmation with the count
         return;
       case 'batch.select-filtered': {
         const ids = getVisibleFilteredProfiles().map((x) => x.id);
@@ -699,7 +801,12 @@
 
   function onPinLocked() {
     getStore().clear();
-    if (!ui.open) return;
+    if (!ui.open) {
+      resetUi(false);
+      return;
+    }
+    // Drop whatever was typed (a proxy URL with credentials, a searched name) and any sub-step
+    resetUi(true);
     render();
     // The lock overlay focuses its PIN field; keep the keyboard in the palette while it is open
     setTimeout(() => {
@@ -712,6 +819,10 @@
     close: () => close(true),
     toggle,
     isOpen: () => ui.open,
+    handleEscape,
+    refresh: () => {
+      if (ui.open && !ui.checking) render();
+    },
     onPinLocked,
     clearRecent: () => getStore().clear(),
   };

@@ -226,6 +226,11 @@ async function api(methodOrPath, pathOrOpts = null, body = null) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    // A "workspace locked" answer from any endpoint locks the UI at once (command palette included)
+    if (res.status === 423 || data.code === 'pin_locked') {
+      state.pinLock = { ...(state.pinLock || {}), enabled: true, locked: true };
+      if (typeof renderPinLockOverlay === 'function') renderPinLockOverlay();
+    }
     throw new Error(data.error || `HTTP ${res.status}`);
   }
   return data;
@@ -702,6 +707,8 @@ async function refreshBootstrap(silent = false) {
   if (document.getElementById('pluginModal')?.classList.contains('open')) {
     if (typeof renderPluginModal === 'function') renderPluginModal();
   }
+  // An open command palette re-renders with the fresh selection count, filter total and run state
+  if (window.PrismCommandPalette?.isOpen()) window.PrismCommandPalette.refresh();
   if (!silent) appendLog('info', `状态已同步：共 ${state.profiles.length} 个隔离身份`);
 }
 
@@ -1035,6 +1042,11 @@ function editLockAttrs(p, normalTitle = '') {
   return normalTitle ? ` title="${escapeHtml(normalTitle)}"` : '';
 }
 
+// Cache pruning follows the same rule as editing: not while running or starting
+function pruneLockAttrs(p) {
+  return isProfileEditLocked(p) ? ' aria-disabled="true" title="运行中 · 请先停止该身份再清理缓存"' : '';
+}
+
 function requestEditProfile(profileId) {
   const p = state.profiles.find((x) => x.id === profileId);
   if (isProfileEditLocked(p)) {
@@ -1223,6 +1235,9 @@ async function runBatchAction(action, extraBody = {}) {
     toast('请先勾选至少一个身份卡片', true);
     return;
   }
+  // Dangerous batch actions (stop all checked, remove a tag) ask first, with the count
+  const confirmText = window.PrismCommandPaletteCore?.batchConfirmMessage(action, ids.length, extraBody) || '';
+  if (confirmText && !window.confirm(confirmText)) return;
   try {
     const res = await api('/api/profiles/batch', {
       method: 'POST',
@@ -1871,7 +1886,7 @@ function renderWorkspace() {
           <div class="stat-val">${Number(storage.reclaimable_mb || 0).toFixed(2)} MB</div>
           <div class="stat-sub" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
             <span>Cookie 100% 免疫</span>
-            <button type="button" class="btn btn-xs" onclick="pruneProfileCache('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-trash"/></svg>瘦身缓存</button>
+            <button type="button" class="btn btn-xs" onclick="pruneProfileCache('${escapeHtml(p.id)}')"${pruneLockAttrs(p)}><svg class="i"><use href="#i-trash"/></svg>瘦身缓存</button>
           </div>
         </div>
       </div>
@@ -1932,7 +1947,7 @@ function renderProfileInspector() {
       <div class="kvr"><span>指纹种子</span><b>#${escapeHtml(String(p.fingerprint_seed || ''))}</b></div>
       <div class="kvr"><span>可清理缓存</span><b>${Number(storage.reclaimable_mb || 0).toFixed(2)} MB</b></div>
       <div style="display:flex;gap:6px;margin-top:2px;">
-        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="pruneProfileCache('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-trash"/></svg>清理缓存</button>
+        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="pruneProfileCache('${escapeHtml(p.id)}')"${pruneLockAttrs(p)}><svg class="i"><use href="#i-trash"/></svg>清理缓存</button>
         <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="requestEditProfile('${escapeHtml(p.id)}')"${editLockAttrs(p)}><svg class="i"><use href="#i-settings"/></svg>配置</button>
       </div>
     </div>
@@ -2295,6 +2310,11 @@ async function closeProfile(id) {
 }
 
 async function pruneProfileCache(id) {
+  const p = state.profiles.find((x) => x.id === id);
+  if (isProfileEditLocked(p)) {
+    toast('该身份运行中，请先停止该身份再清理缓存', true);
+    return;
+  }
   try {
     const res = await api(`/api/profiles/${encodeURIComponent(id)}/prune-cache`, {
       method: 'POST',
@@ -2415,7 +2435,14 @@ document.addEventListener('keydown', (e) => {
     if (window.PrismCommandPalette) window.PrismCommandPalette.toggle();
     return;
   }
-  if (window.PrismCommandPalette?.isOpen()) return;
+  if (window.PrismCommandPalette?.isOpen()) {
+    // Focus somehow left the palette input: Esc still closes it (never while an IME composes)
+    if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      window.PrismCommandPalette.handleEscape();
+    }
+    return;
+  }
 
   if (e.key === 'Escape') {
     const ctx = document.getElementById('profileCtxMenu');
