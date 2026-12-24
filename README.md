@@ -9,7 +9,7 @@
 
 <sub>截图为 v1.4.0 身份总览，使用示例数据生成；浅色 / 深色跟随系统主题显示。</sub>
 
-**最新版本：v1.5.0** · [下载](https://github.com/silestar/prism-dock/releases/latest) · [更新记录](https://github.com/silestar/prism-dock/releases) · [UI 设计规范](docs/UI_DESIGN_SPEC.md) · [立项与架构](docs/PROJECT_CHARTER.md)
+**最新版本：v1.5.1** · [下载](https://github.com/silestar/prism-dock/releases/latest) · [更新记录](https://github.com/silestar/prism-dock/releases) · [UI 设计规范](docs/UI_DESIGN_SPEC.md) · [立项与架构](docs/PROJECT_CHARTER.md)
 
 ---
 

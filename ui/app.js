@@ -3,7 +3,7 @@
 const TOKEN = document.querySelector('meta[name="prism-token"]')?.content || '';
 
 const state = {
-  version: '1.5.0',
+  version: '1.5.1',
   windowMode: 'workbench',
   drawerVisible: true,
   drawerMode: 'plugins', // 'plugins' | 'inspector'
@@ -807,7 +807,7 @@ function renderHeaderStatus() {
   const pill = document.getElementById('engineStatusPill');
   const pillTxt = document.getElementById('engineStatusText');
   const verPill = document.getElementById('appVersionPill');
-  if (verPill) verPill.textContent = `v${state.version || '1.5.0'}`;
+  if (verPill) verPill.textContent = `v${state.version || '1.5.1'}`;
 
   if (pill && pillTxt) {
     if (fp && fp.available) {
