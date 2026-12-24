@@ -1897,6 +1897,7 @@ function renderProfileInspector() {
       <div class="dbox">
         <div class="dbox-head"><span>快捷键速查</span></div>
         <div class="kvr"><span>快速切换身份</span><b>Ctrl + 1–9</b></div>
+        <div class="kvr"><span>命令面板</span><b>Ctrl + Shift + P</b></div>
         <div class="kvr"><span>搜索身份</span><b>Ctrl + K</b></div>
         <div class="kvr"><span>系统设置</span><b>Ctrl + ,</b></div>
         <div class="kvr"><span>收起/展开右侧</span><b>Alt + P</b></div>
@@ -2407,6 +2408,15 @@ function installCoreContextGuard() {
 }
 
 document.addEventListener('keydown', (e) => {
+  // Ctrl+Shift+P command palette. Works inside inputs too (the chord never types text); plugin
+  // workbench iframes and embedded web sessions keep their own focus and do not trigger it.
+  if (e.ctrlKey && e.shiftKey && !e.altKey && (e.key === 'P' || e.key === 'p' || e.code === 'KeyP')) {
+    e.preventDefault();
+    if (window.PrismCommandPalette) window.PrismCommandPalette.toggle();
+    return;
+  }
+  if (window.PrismCommandPalette?.isOpen()) return;
+
   if (e.key === 'Escape') {
     const ctx = document.getElementById('profileCtxMenu');
     if (ctx?.classList.contains('open')) {

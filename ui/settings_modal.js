@@ -1050,6 +1050,8 @@ function renderPinLockOverlay() {
   const overlay = document.getElementById('pinLockOverlay');
   if (!overlay) return;
   const shouldShow = Boolean(state.pinLock?.enabled && state.pinLock?.locked);
+  // P-11 #2: locking wipes the command palette's recent list
+  if (shouldShow && window.PrismCommandPalette) window.PrismCommandPalette.onPinLocked();
   const wasOpen = overlay.classList.contains('open');
   overlay.classList.toggle('open', shouldShow);
   if (shouldShow && !wasOpen) {
