@@ -123,7 +123,7 @@ function renderPluginTrustPrompt() {
       <div class="plugin-trust-head">
         <div>
           <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span><svg class="i"><use href="#i-shield"/></svg>安装前安全与权限确认 · ${escapeHtml(t.name || t.id || '外部插件包')}</span>
+            <span><svg class="i"><use href="#i-shield"/></svg>${t.permDiff ? '更新前权限变更确认' : '安装前安全与权限确认'} · ${escapeHtml(t.name || t.id || '外部插件包')}</span>
             ${t.version ? `<span class="meta-tag">v${escapeHtml(t.version)}</span>` : ''}
             ${sigBadge}
           </div>
@@ -136,6 +136,7 @@ function renderPluginTrustPrompt() {
       </div>
       ${t.description ? `<div style="font-size:var(--fs-xs);color:var(--text-secondary);margin:4px 0;">${escapeHtml(t.description)}</div>` : ''}
       ${warnBox}
+      ${t.permDiff ? window.PrismStoreDetail.renderPermissionDiffHtml(t.permDiff, state.permissionCatalog) : ''}
       <div class="plugin-trust-perms">
         ${
           t.mode === 'url' && !perms.length
@@ -147,7 +148,7 @@ function renderPluginTrustPrompt() {
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
         <button class="btn btn-sm" onclick="cancelPluginTrustPrompt()" ${busy ? 'disabled' : ''}>取消安装</button>
         <button class="btn btn-sm btn-primary" onclick="confirmPendingPluginInstall()" ${busy || t.compatible === false ? 'disabled' : ''}>
-          ${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : t.signature_verified ? '<svg class="i"><use href="#i-zap"/></svg>确认安装' : '✓ 我信任该来源，继续安装'}
+          ${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : t.signature_verified ? `<svg class="i"><use href="#i-zap"/></svg>${t.permDiff ? '确认权限变化并更新' : '确认安装'}` : '✓ 我信任该来源，继续安装'}
         </button>
       </div>
     </div>
@@ -202,7 +203,7 @@ function buildStoreCatalogCardsHtml() {
       return `
         <div class="plugin-row store-card" role="button" tabindex="0" title="查看详情、权限说明与历史更新"
           onclick="openPluginDetail('${escapeHtml(c.id)}', 'catalog')"
-          onkeydown="if(event.key==='Enter'&&event.target===this){openPluginDetail('${escapeHtml(c.id)}', 'catalog')}">
+          onkeydown="onStoreCardKeydown(event, this, '${escapeHtml(c.id)}')">
           ${window.PrismStoreDetail.iconHtml(c)}
           <div style="min-width:0;flex:1;">
             <div style="font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
@@ -231,9 +232,17 @@ function buildStoreCatalogCardsHtml() {
     .join('');
 }
 
+function onStoreCardKeydown(ev, card, pluginId) {
+  if (ev.target !== card || !window.PrismStoreDetail.isCardActivateKey(ev)) return;
+  ev.preventDefault(); // Space must not scroll the list
+  openPluginDetail(pluginId, 'catalog');
+}
+
+// Old catalogs have no `compatible` field: only an explicit false means "not compatible"
 function storeActionButtonHtml(c, busy) {
-  if (!c.compatible) {
-    return `<button class="btn btn-sm" disabled title="需要 PrismDock ≥ v${escapeHtml(c.min_prismdock_version)}，当前 v${escapeHtml(state.version)}">需 PrismDock ≥ v${escapeHtml(c.min_prismdock_version)}</button>`;
+  if (c.compatible === false) {
+    const need = escapeHtml(c.min_prismdock_version || '?');
+    return `<button class="btn btn-sm" disabled title="需要 PrismDock ≥ v${need}，当前 v${escapeHtml(state.version || '?')}">需 PrismDock ≥ v${need}</button>`;
   }
   if (c.has_update) {
     return `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="event.stopPropagation(); requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 更新中...' : `<svg class="i"><use href="#i-download"/></svg>更新到 v${escapeHtml(c.version)}`}</button>`;
@@ -265,8 +274,10 @@ function buildPluginDetailItem(pluginId, source) {
     changelog_history: cat?.changelog_history || [],
     icon_url: inst.icon_url || cat?.icon_url || '',
     ui_icon: inst.ui_icon || cat?.ui_icon || '',
-    permissions: inst.permissions || [],
-    cookie_domains: inst.cookie_domains || [],
+    // With an update available the user reviews what will be installed: the NEW version's
+    // permissions / Cookie scope from the catalog, plus the diff against the installed manifest
+    permissions: cat?.has_update ? cat.permissions || [] : inst.permissions || [],
+    cookie_domains: cat?.has_update ? cat.cookie_domains || [] : inst.cookie_domains || [],
     signature_verified: inst.source === 'builtin' ? true : Boolean(inst.signature_verified),
     compatible: cat ? cat.compatible !== false : true,
     min_prismdock_version: cat?.min_prismdock_version || inst.min_prismdock_version || '',
@@ -276,6 +287,12 @@ function buildPluginDetailItem(pluginId, source) {
     has_update: Boolean(cat?.has_update),
   };
   return { item, catalogItem: cat, installed: inst };
+}
+
+// Permission change from the installed manifest to the catalog's update (null when no update)
+function pluginUpdatePermissionDiff(cat, inst) {
+  if (!cat || !inst || !cat.has_update) return null;
+  return window.PrismStoreDetail.permissionDiff(inst.permissions, cat.permissions, inst.cookie_domains, cat.cookie_domains);
 }
 
 function openPluginDetail(pluginId, source = 'catalog') {
@@ -293,7 +310,7 @@ function renderPluginDetail() {
     body.innerHTML = '<div class="notice-bar">该插件已不在目录或本地列表中，请刷新插件市场后重试。</div>';
     return;
   }
-  const { item, catalogItem } = found;
+  const { item, catalogItem, installed } = found;
   if (titleEl) titleEl.textContent = `插件详情 · ${item.name || item.id}`;
   const busy = state.installingPluginKey === item.id;
   const actionHtml = catalogItem ? storeActionButtonHtml(catalogItem, busy) : '';
@@ -301,6 +318,25 @@ function renderPluginDetail() {
     currentVersion: state.version,
     catalog: state.permissionCatalog,
     actionHtml,
+    permissionDiff: pluginUpdatePermissionDiff(catalogItem, installed),
+  });
+}
+
+// "检查 PrismDock 更新" lives in the detail drawer and in the install confirmation: one
+// document-level handler serves every copy of the button
+async function onStoreCheckAppUpdate() {
+  closeModal('pluginDetailModal');
+  closeModal('pluginModal');
+  if (typeof openSettingsToUpdater === 'function') await openSettingsToUpdater();
+  if (typeof checkForUpdates === 'function') checkForUpdates(false);
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', (ev) => {
+    const target = ev.target instanceof Element ? ev.target.closest('[data-store-act="check-app-update"]') : null;
+    if (!target) return;
+    ev.preventDefault();
+    onStoreCheckAppUpdate();
   });
 }
 
@@ -319,15 +355,7 @@ async function onPluginDetailClick(ev) {
     }
     return;
   }
-  const act = target.closest('[data-store-act]');
-  if (act && act.getAttribute('data-store-act') === 'check-app-update') {
-    ev.preventDefault();
-    closeModal('pluginDetailModal');
-    closeModal('pluginModal');
-    if (typeof openSettingsToUpdater === 'function') await openSettingsToUpdater();
-    if (typeof checkForUpdates === 'function') checkForUpdates(false);
-    return;
-  }
+  if (target.closest('[data-store-act]')) return; // handled by the document-level handler
   // Install / update from the drawer: unsigned packages need the trust prompt in the store tab
   if (target.closest('.store-detail-action button')) {
     closeModal('pluginDetailModal');
@@ -626,16 +654,27 @@ async function checkPluginStoreUpdates(silent = false) {
 }
 
 function requestInstallCatalogPlugin(pluginId) {
+  if (state.installingPluginKey) return; // an install is already running (double click)
   const item = (state.pluginCatalog?.catalog || []).find((c) => c.id === pluginId);
   if (!item || !item.download_url) {
     toast('未找到该插件的下载地址，请重新刷新市场');
     return;
   }
-  if (item.signature_verified) {
+  if (item.compatible === false) {
+    toast(`需要 PrismDock ≥ v${item.min_prismdock_version || '?'}，请先升级主程序`, true);
+    return;
+  }
+  // An update that adds permissions or changes the Cookie scope always goes through the
+  // confirmation (even when signed), showing what changes
+  const inst = state.plugins.find((p) => p.id === pluginId) || null;
+  const permDiff = pluginUpdatePermissionDiff(item, inst);
+  const needsPermConfirm = Boolean(permDiff && permDiff.changed);
+  if (item.signature_verified && !needsPermConfirm) {
     installCatalogPlugin(pluginId);
     return;
   }
   state.pendingPluginTrust = {
+    permDiff: needsPermConfirm ? permDiff : null,
     mode: 'catalog',
     id: item.id,
     name: item.name,
@@ -644,7 +683,7 @@ function requestInstallCatalogPlugin(pluginId) {
     permissions: item.permissions || [],
     cookie_domains: item.cookie_domains || [],
     sha256: item.sha256 || '',
-    signature_verified: false,
+    signature_verified: Boolean(item.signature_verified),
     compatible: item.compatible !== false,
     min_prismdock_version: item.min_prismdock_version || '',
     sourceLabel: item.registry_name || '第三方插件源',
@@ -658,13 +697,17 @@ function requestInstallCatalogPlugin(pluginId) {
 }
 
 async function installCatalogPlugin(pluginId) {
+  if (state.installingPluginKey) return;
   const item = (state.pluginCatalog?.catalog || []).find((c) => c.id === pluginId);
   if (!item || !item.download_url) {
     toast('未找到该插件的下载地址，请重新刷新市场');
     return;
   }
+  if (item.compatible === false) return;
   state.installingPluginKey = pluginId;
   renderPluginModal();
+  // The drawer's install button turns into "安装中" right away (no second POST from a re-click)
+  if (document.getElementById('pluginDetailModal')?.classList.contains('open')) renderPluginDetail();
   try {
     const res = await api('POST', '/api/plugins/install', {
       url: item.download_url,
@@ -757,7 +800,7 @@ function promptInstallPluginFromUrl() {
 
 async function confirmPendingPluginInstall() {
   const t = state.pendingPluginTrust;
-  if (!t) return;
+  if (!t || state.installingPluginKey || t.compatible === false) return;
   if (t.mode === 'catalog') {
     await installCatalogPlugin(t.id);
     return;

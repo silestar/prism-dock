@@ -106,6 +106,60 @@
     `;
   }
 
+  function cleanList(list) {
+    const out = [];
+    for (const raw of Array.isArray(list) ? list : []) {
+      if (typeof raw !== 'string') continue;
+      const v = raw.trim();
+      if (v && !out.includes(v)) out.push(v);
+    }
+    return out;
+  }
+
+  /* Permission change between the installed version and an update.
+   * changed = true when the update adds permissions or changes the Cookie domain scope
+   * (fewer permissions alone does not need a new confirmation). */
+  function permissionDiff(oldPerms, newPerms, oldDomains, newDomains) {
+    const op = cleanList(oldPerms);
+    const np = cleanList(newPerms);
+    const od = cleanList(oldDomains).map((d) => d.toLowerCase());
+    const nd = cleanList(newDomains).map((d) => d.toLowerCase());
+    const added = np.filter((x) => !op.includes(x));
+    const removed = op.filter((x) => !np.includes(x));
+    const cookieScoped = np.some((n) => COOKIE_PERMS.includes(n));
+    const domainsAdded = cookieScoped ? nd.filter((x) => !od.includes(x)) : [];
+    const domainsRemoved = cookieScoped ? od.filter((x) => !nd.includes(x)) : [];
+    return { added, removed, domainsAdded, domainsRemoved, changed: Boolean(added.length || domainsAdded.length || domainsRemoved.length) };
+  }
+
+  function renderPermissionDiffHtml(diff, catalog) {
+    if (!diff || (!diff.added.length && !diff.removed.length && !diff.domainsAdded.length && !diff.domainsRemoved.length)) return '';
+    const rows = [];
+    if (diff.added.length) {
+      rows.push(
+        `<div class="perm-diff-row"><span>新增权限：</span>${permissionDetails(diff.added, catalog)
+          .map((d) => `<span class="perm-risk risk-${d.risk}">${esc(riskLabel(d.risk, catalog))}</span><code>${esc(d.name)}</code>`)
+          .join(' ')}</div>`
+      );
+    }
+    if (diff.domainsAdded.length) {
+      rows.push(`<div class="perm-diff-row"><span>新增 Cookie 域名：</span>${diff.domainsAdded.map((d) => `<code>${esc(d)}</code>`).join(' ')}</div>`);
+    }
+    if (diff.domainsRemoved.length) {
+      rows.push(`<div class="perm-diff-row"><span>移除 Cookie 域名：</span>${diff.domainsRemoved.map((d) => `<code>${esc(d)}</code>`).join(' ')}</div>`);
+    }
+    if (diff.removed.length) {
+      rows.push(`<div class="perm-diff-row"><span>不再需要：</span>${diff.removed.map((d) => `<code>${esc(d)}</code>`).join(' ')}</div>`);
+    }
+    return `<div class="notice-bar ${diff.changed ? 'err' : ''} perm-diff"><strong>本次更新的权限变化</strong>${rows.join('')}</div>`;
+  }
+
+  /* role=button cards open on Enter and Space, like native buttons (never while an IME composes). */
+  function isCardActivateKey(ev) {
+    if (!ev || ev.isComposing || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) return false;
+    return ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar';
+  }
+
   function iconHtml(item, cls = 'store-ico') {
     const emojiRaw = typeof item?.ui_icon === 'string' && item.ui_icon.trim() ? item.ui_icon.trim() : FALLBACK_ICON;
     const emoji = Array.from(emojiRaw).slice(0, 4).join('');
@@ -150,7 +204,7 @@
     return n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${(n / 1024).toFixed(1)} KB`;
   }
 
-  /* ctx: { currentVersion, catalog, actionHtml, sourceLabel, markdown } */
+  /* ctx: { currentVersion, catalog, actionHtml, sourceLabel, markdown, permissionDiff } */
   function renderDetailHtml(item, ctx = {}) {
     if (!item) return '';
     const md = ctx.markdown || root.PrismMarkdownLite;
@@ -163,7 +217,7 @@
       : '<span class="meta-tag sig-warn">第三方未签名</span>';
     const facts = [
       ['版本', `v${esc(item.version || '?')}${item.installed && item.installed_version && item.installed_version !== item.version ? `（已安装 v${esc(item.installed_version)}）` : ''}`],
-      ['兼容性', item.compatible === false ? `需要 PrismDock ≥ v${esc(item.min_prismdock_version)}` : item.min_prismdock_version ? `PrismDock ≥ v${esc(item.min_prismdock_version)}` : '无版本要求'],
+      ['兼容性', item.compatible === false ? `需要 PrismDock ≥ v${esc(item.min_prismdock_version || '?')}` : item.min_prismdock_version ? `PrismDock ≥ v${esc(item.min_prismdock_version)}` : '无版本要求'],
       ['作者', esc(item.author || '未注明')],
       ['来源', esc(ctx.sourceLabel || item.registry_name || '本地安装')],
       ['大小', esc(sizeText(item.size_bytes) || '未注明')],
@@ -182,6 +236,7 @@
         <div class="store-facts">${facts.map(([k, v]) => `<div class="store-fact"><span>${k}</span><b>${v}</b></div>`).join('')}</div>
         <div class="store-sec-title">介绍</div>
         ${desc}
+        ${ctx.permissionDiff ? renderPermissionDiffHtml(ctx.permissionDiff, ctx.catalog) : ''}
         ${renderPermissionSection(item.permissions, item.cookie_domains, ctx.catalog)}
         <div class="store-sec-title">更新说明</div>
         ${changelogHtml(item)}
@@ -192,6 +247,9 @@
   root.PrismStoreDetail = {
     FALLBACK_ICON,
     permissionDetails,
+    permissionDiff,
+    renderPermissionDiffHtml,
+    isCardActivateKey,
     describePermission,
     permissionTagsHtml,
     renderPermissionSection,

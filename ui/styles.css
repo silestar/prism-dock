@@ -1933,7 +1933,7 @@ body.embedded-split .sidebar {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  z-index: 120;
+  z-index: 300; /* above modals, the PIN overlay (200) and the command palette (260) */
   pointer-events: none;
 }
 .toast {
@@ -4490,4 +4490,22 @@ body.dock-mode .theme-switch {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+}
+
+/* P-11 review: permission change of a plugin update (detail drawer + update confirmation) */
+.perm-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0;
+}
+.perm-diff-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs);
+}
+.perm-diff-row code {
+  font-family: var(--font-mono);
 }
