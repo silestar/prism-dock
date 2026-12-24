@@ -54,6 +54,10 @@ POPOVER_MAX_CSS_HEIGHT = 480
 class HybridDesktopShell:
     """Single-window WinForms + multi-CoreWebView2Environment host controller."""
 
+    # Seconds a caller waits for a UI-thread dispatch before giving up (the dispatched work
+    # may still run later; see the opening / stopping bookkeeping in open_profile / dispose)
+    UI_DISPATCH_TIMEOUT = 10.0
+
     def __init__(
         self,
         *,
@@ -110,6 +114,11 @@ class HybridDesktopShell:
 
         self._lock = threading.RLock()
         self._embedded_controls: dict[str, dict[str, Any]] = {}
+        # P-11 #3: an embedded session that is being opened (dispatch posted to the UI thread,
+        # possibly after the caller timed out) or disposed still counts as running, so the
+        # profile edit guard never sees a gap while WebView2 is created or torn down.
+        self._opening: dict[str, int] = {}
+        self._stopping: dict[str, int] = {}
         self._active_profile_id: str | None = None
         self._embedded_visible = False
         self._ui_url: str = ""
@@ -124,7 +133,9 @@ class HybridDesktopShell:
 
     # ---------------- Thread-safe UI Thread Marshaling ----------------
 
-    def _run_on_ui(self, fn: Any, timeout: float = 10.0) -> Any:
+    def _run_on_ui(self, fn: Any, timeout: float | None = None) -> Any:
+        if timeout is None:
+            timeout = self.UI_DISPATCH_TIMEOUT
         if self._closed or self._form is None or self._form.IsDisposed:
             return None
         if not self._form.InvokeRequired:
@@ -204,8 +215,21 @@ class HybridDesktopShell:
             }
 
     def is_running(self, profile_id: str) -> bool:
+        """Registered session, an open still pending on the UI thread, or a dispose in progress."""
         with self._lock:
-            return profile_id in self._embedded_controls
+            return (
+                profile_id in self._embedded_controls
+                or self._opening.get(profile_id, 0) > 0
+                or self._stopping.get(profile_id, 0) > 0
+            )
+
+    def _mark(self, table: dict[str, int], profile_id: str, delta: int) -> None:
+        with self._lock:
+            left = table.get(profile_id, 0) + delta
+            if left > 0:
+                table[profile_id] = left
+            else:
+                table.pop(profile_id, None)
 
     def get_active_profile_id(self) -> str | None:
         with self._lock:
@@ -579,7 +603,37 @@ class HybridDesktopShell:
                 "visible": self._embedded_visible,
             }
 
-        return self._run_on_ui(_open) or {"reused": False, "evicted": None}
+        return self._dispatch_open(profile_id, _open)
+
+    def _dispatch_open(self, profile_id: str, open_fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        """Run `open_fn` on the UI thread with an "opening" mark that lives until it settles.
+
+        If the dispatch times out, the posted open may still run later and register the
+        session; the mark is therefore kept until that callback actually finishes (it clears
+        itself in `tracked`), not dropped when the caller gives up.
+        """
+        ran = {"started": False}
+
+        def tracked() -> dict[str, Any]:
+            ran["started"] = True
+            try:
+                return open_fn()
+            finally:
+                self._mark(self._opening, profile_id, -1)
+
+        self._mark(self._opening, profile_id, +1)
+        try:
+            result = self._run_on_ui(tracked)
+        except TimeoutError:
+            raise  # still posted: `tracked` clears the mark when it runs
+        except BaseException:
+            if not ran["started"]:
+                self._mark(self._opening, profile_id, -1)
+            raise
+        if not ran["started"]:
+            # Never dispatched (shell closed / form disposed): nothing will clear the mark
+            self._mark(self._opening, profile_id, -1)
+        return result or {"reused": False, "evicted": None}
 
     def navigate(self, profile_id: str, url: str) -> dict[str, Any]:
         def _nav() -> dict[str, Any]:
@@ -915,15 +969,22 @@ class HybridDesktopShell:
         self._suspend_hidden_embedded_on_ui()
 
     def _dispose_embedded_on_ui(self, profile_id: str) -> bool:
-        entry = self._embedded_controls.pop(profile_id, None)
-        if not entry:
-            return False
-        wv = entry["wv"]
+        # The session leaves the registry before Dispose (other UI code must not touch a
+        # disposing control) but stays "running" through the stopping mark until Dispose is done
+        with self._lock:
+            entry = self._embedded_controls.pop(profile_id, None)
+            if not entry:
+                return False
+            self._stopping[profile_id] = self._stopping.get(profile_id, 0) + 1
         try:
-            self._stage_panel.Controls.Remove(wv)
-            wv.Dispose()
-        except Exception:
-            pass
+            wv = entry["wv"]
+            try:
+                self._stage_panel.Controls.Remove(wv)
+                wv.Dispose()
+            except Exception:
+                pass
+        finally:
+            self._mark(self._stopping, profile_id, -1)
         if self._active_profile_id == profile_id:
             if self._embedded_controls:
                 next_id = next(reversed(self._embedded_controls.keys()))

@@ -1050,6 +1050,8 @@ function renderPinLockOverlay() {
   const overlay = document.getElementById('pinLockOverlay');
   if (!overlay) return;
   const shouldShow = Boolean(state.pinLock?.enabled && state.pinLock?.locked);
+  // P-11 #2: locking wipes the command palette's recent list
+  if (shouldShow && window.PrismCommandPalette) window.PrismCommandPalette.onPinLocked();
   const wasOpen = overlay.classList.contains('open');
   overlay.classList.toggle('open', shouldShow);
   if (shouldShow && !wasOpen) {
@@ -1351,7 +1353,7 @@ async function submitRestoreBackup() {
   }
   if (
     mode === 'replace' &&
-    !confirm('确定使用「完全覆盖还原」？这将清空当前机器上现有的身份档案、代理节点与已安装插件（保留本机 PIN 锁）。')
+    !confirm('确定使用「完全覆盖还原」？这将清空当前机器上现有的身份档案、代理节点与已安装插件（保留本机 PIN 锁）。需要所有身份均已停止，恢复期间不能启动身份。')
   ) {
     return;
   }
@@ -1368,11 +1370,16 @@ async function submitRestoreBackup() {
     state.backupInspectResult = null;
     state.backupRestoreB64 = '';
     state.backupRestorePwdCache = '';
+    const skipped = Array.isArray(res.skipped) ? res.skipped : [];
     toast(
-      `✅ 换机还原完成：${r.profiles || 0} 身份 · ${r.relays || 0} 代理 · ${r.plugins || 0} 插件 · ${r.cookie_profiles || 0} 份 Cookie`
+      `✅ 换机还原完成：${r.profiles || 0} 身份 · ${r.relays || 0} 代理 · ${r.plugins || 0} 插件 · ${r.cookie_profiles || 0} 份 Cookie${skipped.length ? ` · 跳过 ${skipped.length} 项` : ''}`
     );
+    for (const sk of skipped) {
+      appendLog('warn', `还原时已跳过${sk.kind === 'relay' ? '代理节点' : '身份'}「${sk.name || sk.id}」：${sk.reason || '未说明原因'}`);
+    }
     await refreshBootstrap(true);
     renderSettingsModal();
+    if (skipped.length) showRestoreSkippedDetails(skipped);
   } catch (err) {
     toast(`还原失败: ${err.message}`);
   } finally {
@@ -1381,3 +1388,25 @@ async function submitRestoreBackup() {
   }
 }
 
+
+// Merge restore skips running / starting profiles (and nodes they use); list them with reasons
+function showRestoreSkippedDetails(skipped) {
+  const rows = skipped
+    .map(
+      (sk) =>
+        `<li><strong>${escapeHtml(`${sk.kind === 'relay' ? '代理节点' : '身份'} · ${sk.name || sk.id}`)}</strong><span>${escapeHtml(sk.reason || '未说明原因')}</span></li>`
+    )
+    .join('');
+  document.getElementById('batchPromptTitle').textContent = '还原结果：部分项目已跳过';
+  document.getElementById('batchPromptBody').innerHTML = `
+    <div class="batch-result-sum">以下 <b>${skipped.length}</b> 项正在使用中，未被还原；停止后可再次执行合并还原。</div>
+    <details class="batch-skip-details" open>
+      <summary>查看跳过的项目与原因</summary>
+      <ul class="batch-skip-list">${rows}</ul>
+    </details>
+    <div style="display:flex;justify-content:flex-end;margin-top:6px;">
+      <button type="button" class="btn btn-sm btn-primary" onclick="closeModal('batchPromptModal')">知道了</button>
+    </div>
+  `;
+  openModal('batchPromptModal');
+}

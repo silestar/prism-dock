@@ -26,6 +26,12 @@ const COMMON_TIMEZONES = [
 ];
 
 async function openProfileModal(editId = null, seedCopy = null) {
+  // Backstop for every entry point (sidebar, card menu, workbench, palette, F2, plugins)
+  const lockedTarget = editId ? state.profiles.find((p) => p.id === editId) : null;
+  if (lockedTarget && typeof isProfileEditLocked === 'function' && isProfileEditLocked(lockedTarget)) {
+    toast(`该身份运行中，${PROFILE_EDIT_LOCK_TIP}`, true);
+    return;
+  }
   if (state.embedded.visible) {
     state.restoreEmbeddedAfterModal = true;
     await setEmbeddedViewVisible(false);
@@ -139,6 +145,9 @@ async function openProfileModal(editId = null, seedCopy = null) {
   ].join('');
 
   document.getElementById('profileModalBody').innerHTML = `
+    <div class="notice-bar warn pf-run-lock-notice" id="pfRunLockNotice" style="display:none;">
+      <svg class="i"><use href="#i-lock"/></svg><span>该身份已启动，配置已转为只读。请先停止该身份再编辑。</span>
+    </div>
     <div class="form-grid">
       <div class="form-field">
         <label>隔离运行模式</label>
@@ -250,18 +259,73 @@ async function openProfileModal(editId = null, seedCopy = null) {
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
       ${
         editing
-          ? `<button class="btn btn-danger btn-sm" onclick="deleteProfile('${escapeHtml(editing.id)}')"><svg class="i"><use href="#i-trash"/></svg>删除档案记录</button>`
+          ? `<button class="btn btn-danger btn-sm" id="pfDeleteBtn" onclick="deleteProfile('${escapeHtml(editing.id)}')"><svg class="i"><use href="#i-trash"/></svg>删除档案记录</button>`
           : '<span style="font-size:var(--fs-xs);color:var(--text-muted);">新建时自动生成独立隔离沙箱与锁定指纹种子</span>'
       }
       <div style="display:flex;gap:8px;">
-        <button class="btn" onclick="closeModal('profileModal')">取消</button>
-        <button class="btn btn-primary" onclick="saveProfile('${escapeHtml(editing?.id || '')}')">${editing ? '保存修改' : '创建身份档案'}</button>
+        <button class="btn" data-run-lock-keep="1" onclick="closeModal('profileModal')">取消</button>
+        <button class="btn btn-primary" id="pfSaveBtn" onclick="saveProfile('${escapeHtml(editing?.id || '')}')">${editing ? '保存修改' : '创建身份档案'}</button>
       </div>
     </div>
   `;
 
   onModalEngineChange();
   document.getElementById('profileModal').classList.add('open');
+  startProfileModalRunWatch();
+}
+
+// ---------------- P-11 #3: an open edit modal turns read-only once its profile starts ----------------
+
+let profileModalRunTimer = null;
+
+function setProfileModalRunLock(locked) {
+  const body = document.getElementById('profileModalBody');
+  if (!body) return;
+  const notice = document.getElementById('pfRunLockNotice');
+  if (notice) notice.style.display = locked ? 'flex' : 'none';
+  body.classList.toggle('pf-run-locked', locked);
+  body.querySelectorAll('input, select, textarea, button').forEach((el) => {
+    if (el.dataset.runLockKeep) return;
+    if (locked) {
+      if (!el.disabled) {
+        el.disabled = true;
+        el.dataset.runLocked = '1';
+      }
+    } else if (el.dataset.runLocked) {
+      el.disabled = false;
+      delete el.dataset.runLocked;
+    }
+  });
+}
+
+// Called after every bootstrap refresh and by the poll below
+function syncProfileModalRunLock(runningOverride) {
+  const modal = document.getElementById('profileModal');
+  const pid = state.editingProfileId;
+  if (!pid || !modal?.classList.contains('open')) return;
+  const p = state.profiles.find((x) => x.id === pid);
+  const locked = typeof runningOverride === 'boolean' ? runningOverride : isProfileEditLocked(p);
+  setProfileModalRunLock(locked);
+}
+
+function startProfileModalRunWatch() {
+  if (profileModalRunTimer) clearInterval(profileModalRunTimer);
+  profileModalRunTimer = null;
+  if (!state.editingProfileId) return;
+  // Launches can also come from the tray, plugins or the embedded topbar; poll a cheap endpoint
+  profileModalRunTimer = setInterval(async () => {
+    const modal = document.getElementById('profileModal');
+    const pid = state.editingProfileId;
+    if (!pid || !modal?.classList.contains('open')) {
+      clearInterval(profileModalRunTimer);
+      profileModalRunTimer = null;
+      return;
+    }
+    try {
+      const st = await api('GET', `/api/profiles/${encodeURIComponent(pid)}/run-state`);
+      if (pid === state.editingProfileId) syncProfileModalRunLock(Boolean(st.running));
+    } catch {}
+  }, 2000);
 }
 
 function onModalTzPresetChange() {
@@ -763,11 +827,17 @@ async function saveProfile(editId) {
     await closeModal('profileModal');
     await refreshBootstrap(true);
   } catch (err) {
-    toast(`保存失败: ${err.message}`);
+    toast(`保存失败: ${err.message}`, true);
+    if (editId && /运行|启动/.test(String(err.message || ''))) syncProfileModalRunLock(true);
   }
 }
 
 async function deleteProfile(profileId) {
+  const target = state.profiles.find((p) => p.id === profileId);
+  if (isProfileEditLocked(target)) {
+    toast('该身份运行中，请先停止该身份再删除', true);
+    return;
+  }
   if (!confirm('确定从 PrismDock 移除此档案记录？（本地浏览器目录默认保留防误删）')) return;
   try {
     await api('DELETE', `/api/profiles/${encodeURIComponent(profileId)}?delete_files=false`);

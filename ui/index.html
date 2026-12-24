@@ -304,6 +304,17 @@
     </div>
   </div>
 
+  <!-- Drawer: Plugin store detail (P-11 #1). After pluginModal so it stacks above it. -->
+  <div class="modal-backdrop drawer-backdrop" id="pluginDetailModal" onclick="closeBackdrop(event, 'pluginDetailModal')">
+    <div class="modal modal-drawer" role="dialog" aria-labelledby="pluginDetailTitle">
+      <div class="modal-header">
+        <span id="pluginDetailTitle">插件详情</span>
+        <button type="button" class="icon-btn" onclick="closeModal('pluginDetailModal')" title="关闭 (Esc)"><svg class="i"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body" id="pluginDetailBody" onclick="onPluginDetailClick(event)"></div>
+    </div>
+  </div>
+
   <!-- Modal: Settings (v1.4.0 Split Navigation — manual/Esc dismiss only) -->
   <div class="modal-backdrop" id="settingsModal" data-dismiss="manual" onclick="closeBackdrop(event, 'settingsModal')">
     <div class="modal modal-settings-v2">
@@ -349,10 +360,13 @@
 
   <div class="toast-wrap" id="toastWrap"></div>
 
+  <script src="/markdown_lite.js"></script>
+  <script src="/store_detail.js"></script>
   <script src="/drawer_host.js"></script>
   <script src="/app.js"></script>
   <script src="/profile_modal.js"></script>
   <script src="/plugin_center.js"></script>
   <script src="/settings_modal.js"></script>
+  <script src="/command_palette.js"></script>
 </body>
 </html>

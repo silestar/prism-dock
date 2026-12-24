@@ -8,25 +8,8 @@ const STORE_CATEGORIES = [
   { id: 'tools', label: '效率工具' },
 ];
 
-const PERMISSION_LABELS = {
-  'profiles:read': '读取本地身份档案列表、状态与额度快照',
-  'profiles:write': '修改本地身份档案元数据（如名称、邮箱、标签、备注）',
-  'profiles:write_tags': '只修改身份档案的分组标签',
-  'cookies:read': '读取该插件声明域名下的待注入 Cookie',
-  'cookies:write': '向身份写入该插件声明域名下的 Cookie（如 OAuth 登录）',
-  'network': '通过本机或代理通道发起外部 HTTP/HTTPS 网络请求',
-  'secrets:scoped': '读写该插件独享的 DPAPI 加密凭据空间（跨插件隔离）',
-  'quota:subscribe': '订阅所有账号的额度更新与异常状态广播',
-  'metrics:write': '上报或记录该应用下的账号额度与指标数据',
-  'quota:write': '上报或记录该应用下的账号额度与指标数据',
-  'relays:read': '读取代理节点列表与健康状态',
-  'relays:write': '维护代理节点、导入配置与执行巡检测活',
-  'proxy:read': '读取代理节点列表与健康状态',
-  'proxy:write': '维护代理节点、导入配置与执行巡检测活',
-  'filesystem:skills_dir': '读写本地 SKILL.md 技能库目录',
-  'skills:read': '读取本地提示词技能库',
-  'skills:write': '创建、编辑或删除本地提示词技能',
-};
+// Permission explanations and risk levels come from the backend permission table
+// (state.permissionCatalog, filled from /api/bootstrap); see ui/store_detail.js.
 
 const API_AUDIT_LABELS = {
   'db:read_global': '读取全局设置',
@@ -35,7 +18,9 @@ const API_AUDIT_LABELS = {
 
 function describeAuditItem(name) {
   const key = String(name || '').trim();
-  return API_AUDIT_LABELS[key] || PERMISSION_LABELS[key] || key;
+  if (API_AUDIT_LABELS[key]) return API_AUDIT_LABELS[key];
+  const meta = state.permissionCatalog?.permissions?.[key];
+  return meta ? meta.label : key;
 }
 
 function pluginAuditTagsHtml(p) {
@@ -67,8 +52,11 @@ async function setPluginPermissionMode(mode) {
 }
 
 function describePermission(pm) {
-  const key = String(pm || '').trim();
-  return PERMISSION_LABELS[key] ? `${key} — ${PERMISSION_LABELS[key]}` : key;
+  return window.PrismStoreDetail.describePermission(pm, state.permissionCatalog);
+}
+
+function pluginPermissionTagsHtml(perms) {
+  return window.PrismStoreDetail.permissionTagsHtml(perms, state.permissionCatalog);
 }
 
 function categoryBadgeLabel(cat) {
@@ -135,7 +123,7 @@ function renderPluginTrustPrompt() {
       <div class="plugin-trust-head">
         <div>
           <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span><svg class="i"><use href="#i-shield"/></svg>安装前安全与权限确认 · ${escapeHtml(t.name || t.id || '外部插件包')}</span>
+            <span><svg class="i"><use href="#i-shield"/></svg>${t.permDiff ? '更新前权限变更确认' : '安装前安全与权限确认'} · ${escapeHtml(t.name || t.id || '外部插件包')}</span>
             ${t.version ? `<span class="meta-tag">v${escapeHtml(t.version)}</span>` : ''}
             ${sigBadge}
           </div>
@@ -148,23 +136,19 @@ function renderPluginTrustPrompt() {
       </div>
       ${t.description ? `<div style="font-size:var(--fs-xs);color:var(--text-secondary);margin:4px 0;">${escapeHtml(t.description)}</div>` : ''}
       ${warnBox}
+      ${t.permDiff ? window.PrismStoreDetail.renderPermissionDiffHtml(t.permDiff, state.permissionCatalog) : ''}
       <div class="plugin-trust-perms">
-        <div style="font-size:var(--fs-xs);font-weight:600;margin-bottom:4px;"><svg class="i"><use href="#i-copy"/></svg>插件声明权限：</div>
         ${
-          perms.length
-            ? `<ul>${perms.map((pm) => `<li><code>${escapeHtml(pm)}</code> ${PERMISSION_LABELS[pm] ? `— ${escapeHtml(PERMISSION_LABELS[pm])}` : ''}</li>`).join('')}</ul>`
-            : `<div style="font-size:var(--fs-xs);color:var(--text-muted);">未声明特殊权限字段（仍需注意本地插件享有基础运行环境权限）。</div>`
+          t.mode === 'url' && !perms.length
+            ? '<div class="perm-empty">远程链接安装在下载前无法读取权限清单，请只安装可信来源的插件包。</div>'
+            : window.PrismStoreDetail.renderPermissionSection(perms, t.cookie_domains || [], state.permissionCatalog)
         }
       </div>
-      ${
-        t.compatible === false
-          ? `<div class="notice-bar err" style="margin-top:6px;">该插件要求 PrismDock ≥ v${escapeHtml(t.min_prismdock_version)}，请先升级主程序后再安装。</div>`
-          : ''
-      }
+      ${window.PrismStoreDetail.compatNoticeHtml(t, state.version)}
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
         <button class="btn btn-sm" onclick="cancelPluginTrustPrompt()" ${busy ? 'disabled' : ''}>取消安装</button>
         <button class="btn btn-sm btn-primary" onclick="confirmPendingPluginInstall()" ${busy || t.compatible === false ? 'disabled' : ''}>
-          ${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : t.signature_verified ? '<svg class="i"><use href="#i-zap"/></svg>确认安装' : '✓ 我信任该来源，继续安装'}
+          ${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : t.signature_verified ? `<svg class="i"><use href="#i-zap"/></svg>${t.permDiff ? '确认权限变化并更新' : '确认安装'}` : '✓ 我信任该来源，继续安装'}
         </button>
       </div>
     </div>
@@ -211,22 +195,16 @@ function buildStoreCatalogCardsHtml() {
       const sigTag = c.signature_verified
         ? '<span class="meta-tag sig-ok" title="已通过内置 Ed25519 官方公钥签名验签">官方签名认证</span>'
         : '<span class="meta-tag sig-warn" title="未附带有效官方 Ed25519 签名，安装前将弹出安全确认">⚠ 第三方未签名</span>';
-      let actionBtn = '';
-      if (!c.compatible) {
-        actionBtn = `<span class="meta-tag err">需 PrismDock ≥ v${escapeHtml(c.min_prismdock_version)}</span>`;
-      } else if (c.has_update) {
-        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 更新中...' : `<svg class="i"><use href="#i-download"/></svg>更新到 v${escapeHtml(c.version)}`}</button>`;
-      } else if (c.installed) {
-        actionBtn = `<span class="meta-tag ok">✓ 已安装最新 (v${escapeHtml(c.installed_version)})</span>`;
-      } else {
-        actionBtn = `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : '<svg class="i"><use href="#i-download"/></svg>一键安装'}</button>`;
-      }
+      const actionBtn = storeActionButtonHtml(c, busy);
       const badgeChip =
         c.kind === 'app' && c.badge
           ? `<span class="meta-tag" style="border-color:${escapeHtml(c.color || '#5b8cff')}55;color:${escapeHtml(c.color || '#5b8cff')};font-weight:700;">${escapeHtml(c.badge)}</span>`
           : '';
       return `
-        <div class="plugin-row">
+        <div class="plugin-row store-card" role="button" tabindex="0" title="查看详情、权限说明与历史更新"
+          onclick="openPluginDetail('${escapeHtml(c.id)}', 'catalog')"
+          onkeydown="onStoreCardKeydown(event, this, '${escapeHtml(c.id)}')">
+          ${window.PrismStoreDetail.iconHtml(c)}
           <div style="min-width:0;flex:1;">
             <div style="font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
               <span>${escapeHtml(c.name)}</span>
@@ -242,16 +220,148 @@ function buildStoreCatalogCardsHtml() {
                 : ''
             }
             <div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap;">
-              ${(c.permissions || []).map((pm) => `<span class="meta-tag" title="${escapeHtml(describePermission(pm))}">权限: ${escapeHtml(pm)}</span>`).join('')}
+              ${pluginPermissionTagsHtml(c.permissions)}
               ${c.size_bytes ? `<span class="meta-tag">${(c.size_bytes / 1024).toFixed(1)} KB</span>` : ''}
               <span class="meta-tag">${escapeHtml(c.registry_name || '')}</span>
             </div>
           </div>
-          <div style="flex-shrink:0;">${actionBtn}</div>
+          <div style="flex-shrink:0;" onclick="event.stopPropagation()">${actionBtn}</div>
         </div>
       `;
     })
     .join('');
+}
+
+function onStoreCardKeydown(ev, card, pluginId) {
+  if (ev.target !== card || !window.PrismStoreDetail.isCardActivateKey(ev)) return;
+  ev.preventDefault(); // Space must not scroll the list
+  openPluginDetail(pluginId, 'catalog');
+}
+
+// Old catalogs have no `compatible` field: only an explicit false means "not compatible"
+function storeActionButtonHtml(c, busy) {
+  if (c.compatible === false) {
+    const need = escapeHtml(c.min_prismdock_version || '?');
+    return `<button class="btn btn-sm" disabled title="需要 PrismDock ≥ v${need}，当前 v${escapeHtml(state.version || '?')}">需 PrismDock ≥ v${need}</button>`;
+  }
+  if (c.has_update) {
+    return `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="event.stopPropagation(); requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 更新中...' : `<svg class="i"><use href="#i-download"/></svg>更新到 v${escapeHtml(c.version)}`}</button>`;
+  }
+  if (c.installed) {
+    return `<span class="meta-tag ok"><svg class="i"><use href="#i-check"/></svg>已安装最新 (v${escapeHtml(c.installed_version)})</span>`;
+  }
+  return `<button class="btn btn-sm btn-primary" ${busy ? 'disabled' : ''} onclick="event.stopPropagation(); requestInstallCatalogPlugin('${escapeHtml(c.id)}')">${busy ? '<span class="spinner spinner-sm"></span> 安装中...' : '<svg class="i"><use href="#i-download"/></svg>一键安装'}</button>`;
+}
+
+// ---------------- Store Detail Drawer (P-11 #1) ----------------
+
+function buildPluginDetailItem(pluginId, source) {
+  const cat = (state.pluginCatalog?.catalog || []).find((c) => c.id === pluginId) || null;
+  const inst = state.plugins.find((p) => p.id === pluginId) || null;
+  if (source === 'catalog' && cat) return { item: cat, catalogItem: cat, installed: inst };
+  if (!inst) return cat ? { item: cat, catalogItem: cat, installed: null } : null;
+  // Installed plugin: local manifest facts, enriched with catalog text when the store knows it
+  const item = {
+    id: inst.id,
+    name: inst.name,
+    version: cat?.version || inst.version,
+    installed: true,
+    installed_version: inst.version,
+    summary: inst.description,
+    description_md: cat?.description_md || '',
+    description_md_truncated: Boolean(cat?.description_md_truncated),
+    changelog: cat?.changelog || '',
+    changelog_history: cat?.changelog_history || [],
+    icon_url: inst.icon_url || cat?.icon_url || '',
+    ui_icon: inst.ui_icon || cat?.ui_icon || '',
+    // With an update available the user reviews what will be installed: the NEW version's
+    // permissions / Cookie scope from the catalog, plus the diff against the installed manifest
+    permissions: cat?.has_update ? cat.permissions || [] : inst.permissions || [],
+    cookie_domains: cat?.has_update ? cat.cookie_domains || [] : inst.cookie_domains || [],
+    signature_verified: inst.source === 'builtin' ? true : Boolean(inst.signature_verified),
+    compatible: cat ? cat.compatible !== false : true,
+    min_prismdock_version: cat?.min_prismdock_version || inst.min_prismdock_version || '',
+    author: cat?.author || inst.author || '',
+    size_bytes: cat?.size_bytes || 0,
+    registry_name: inst.source === 'builtin' ? '内置插件' : cat?.registry_name || '用户安装',
+    has_update: Boolean(cat?.has_update),
+  };
+  return { item, catalogItem: cat, installed: inst };
+}
+
+// Permission change from the installed manifest to the catalog's update (null when no update)
+function pluginUpdatePermissionDiff(cat, inst) {
+  if (!cat || !inst || !cat.has_update) return null;
+  return window.PrismStoreDetail.permissionDiff(inst.permissions, cat.permissions, inst.cookie_domains, cat.cookie_domains);
+}
+
+function openPluginDetail(pluginId, source = 'catalog') {
+  state.pluginDetail = { id: pluginId, source };
+  renderPluginDetail();
+  document.getElementById('pluginDetailModal')?.classList.add('open');
+}
+
+function renderPluginDetail() {
+  const body = document.getElementById('pluginDetailBody');
+  const titleEl = document.getElementById('pluginDetailTitle');
+  if (!body || !state.pluginDetail) return;
+  const found = buildPluginDetailItem(state.pluginDetail.id, state.pluginDetail.source);
+  if (!found) {
+    body.innerHTML = '<div class="notice-bar">该插件已不在目录或本地列表中，请刷新插件市场后重试。</div>';
+    return;
+  }
+  const { item, catalogItem, installed } = found;
+  if (titleEl) titleEl.textContent = `插件详情 · ${item.name || item.id}`;
+  const busy = state.installingPluginKey === item.id;
+  const actionHtml = catalogItem ? storeActionButtonHtml(catalogItem, busy) : '';
+  body.innerHTML = window.PrismStoreDetail.renderDetailHtml(item, {
+    currentVersion: state.version,
+    catalog: state.permissionCatalog,
+    actionHtml,
+    permissionDiff: pluginUpdatePermissionDiff(catalogItem, installed),
+  });
+}
+
+// "检查 PrismDock 更新" lives in the detail drawer and in the install confirmation: one
+// document-level handler serves every copy of the button
+async function onStoreCheckAppUpdate() {
+  closeModal('pluginDetailModal');
+  closeModal('pluginModal');
+  if (typeof openSettingsToUpdater === 'function') await openSettingsToUpdater();
+  if (typeof checkForUpdates === 'function') checkForUpdates(false);
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', (ev) => {
+    const target = ev.target instanceof Element ? ev.target.closest('[data-store-act="check-app-update"]') : null;
+    if (!target) return;
+    ev.preventDefault();
+    onStoreCheckAppUpdate();
+  });
+}
+
+async function onPluginDetailClick(ev) {
+  const target = ev.target instanceof Element ? ev.target : null;
+  if (!target) return;
+  const link = target.closest('a[data-ext-url]');
+  if (link) {
+    ev.preventDefault();
+    const url = link.getAttribute('data-ext-url') || '';
+    if (!/^https:\/\//.test(url)) return;
+    try {
+      await api('POST', '/api/embedded/open-external', { url });
+    } catch (err) {
+      toast(`打开链接失败: ${err.message}`, true);
+    }
+    return;
+  }
+  if (target.closest('[data-store-act]')) return; // handled by the document-level handler
+  // Install / update from the drawer: unsigned packages need the trust prompt in the store tab
+  if (target.closest('.store-detail-action button')) {
+    closeModal('pluginDetailModal');
+    state.pluginModalTab = 'store';
+    renderPluginModal();
+  }
 }
 
 function updateStoreSearch(val) {
@@ -490,11 +600,12 @@ function renderPluginModal() {
             <div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
               ${p.home_url ? `<span class="meta-tag">${escapeHtml(p.home_url)}</span>` : ''}
               ${(p.cookie_domains || []).length ? `<span class="meta-tag">cookie: ${escapeHtml(p.cookie_domains.join(', '))}</span>` : ''}
-              ${(p.permissions || []).map((pm) => `<span class="meta-tag" title="${escapeHtml(describePermission(pm))}">权限: ${escapeHtml(pm)}</span>`).join('')}
+              ${pluginPermissionTagsHtml(p.permissions)}
               ${(p.legacy_setting_keys || []).map((k) => `<span class="meta-tag" title="迁移期只读访问旧版全局设置键 ${escapeHtml(k)}">旧设置: ${escapeHtml(k)}</span>`).join('')}
               ${pluginAuditTagsHtml(p)}
               ${upd ? `<button class="btn btn-xs btn-primary" ${busy ? 'disabled' : ''} onclick="requestInstallCatalogPlugin('${escapeHtml(p.id)}')">${busy ? '更新中...' : `<svg class="i"><use href="#i-download"/></svg>在线更新到 v${escapeHtml(upd.version)}`}</button>` : ''}
               ${p.enabled && p.loaded && p.ui_entry ? `<button class="btn btn-xs btn-primary" onclick="closeModal('pluginModal').then(()=>openPluginWorkbench('${escapeHtml(p.id)}'))"><svg class="i"><use href="#i-play"/></svg>打开工作台</button>` : ''}
+              <button class="btn btn-xs" onclick="openPluginDetail('${escapeHtml(p.id)}', 'installed')"><svg class="i"><use href="#i-info"/></svg>详情</button>
               ${p.can_uninstall ? `<button class="btn btn-xs btn-danger" onclick="uninstallUserPlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')"><svg class="i"><use href="#i-trash"/></svg>卸载</button>` : ''}
             </div>
           </div>
@@ -543,40 +654,60 @@ async function checkPluginStoreUpdates(silent = false) {
 }
 
 function requestInstallCatalogPlugin(pluginId) {
+  if (state.installingPluginKey) return; // an install is already running (double click)
   const item = (state.pluginCatalog?.catalog || []).find((c) => c.id === pluginId);
   if (!item || !item.download_url) {
     toast('未找到该插件的下载地址，请重新刷新市场');
     return;
   }
-  if (item.signature_verified) {
+  if (item.compatible === false) {
+    toast(`需要 PrismDock ≥ v${item.min_prismdock_version || '?'}，请先升级主程序`, true);
+    return;
+  }
+  // An update that adds permissions or changes the Cookie scope always goes through the
+  // confirmation (even when signed), showing what changes
+  const inst = state.plugins.find((p) => p.id === pluginId) || null;
+  const permDiff = pluginUpdatePermissionDiff(item, inst);
+  const needsPermConfirm = Boolean(permDiff && permDiff.changed);
+  if (item.signature_verified && !needsPermConfirm) {
     installCatalogPlugin(pluginId);
     return;
   }
   state.pendingPluginTrust = {
+    permDiff: needsPermConfirm ? permDiff : null,
     mode: 'catalog',
     id: item.id,
     name: item.name,
     version: item.version,
     description: item.summary,
     permissions: item.permissions || [],
+    cookie_domains: item.cookie_domains || [],
     sha256: item.sha256 || '',
-    signature_verified: false,
+    signature_verified: Boolean(item.signature_verified),
     compatible: item.compatible !== false,
     min_prismdock_version: item.min_prismdock_version || '',
     sourceLabel: item.registry_name || '第三方插件源',
     busyKey: item.id,
   };
+  // The trust prompt lives in the store tab; bring it to the front when asked from the detail drawer
+  closeModal('pluginDetailModal');
+  state.pluginModalTab = 'store';
+  if (!document.getElementById('pluginModal')?.classList.contains('open')) openModal('pluginModal');
   renderPluginModal();
 }
 
 async function installCatalogPlugin(pluginId) {
+  if (state.installingPluginKey) return;
   const item = (state.pluginCatalog?.catalog || []).find((c) => c.id === pluginId);
   if (!item || !item.download_url) {
     toast('未找到该插件的下载地址，请重新刷新市场');
     return;
   }
+  if (item.compatible === false) return;
   state.installingPluginKey = pluginId;
   renderPluginModal();
+  // The drawer's install button turns into "安装中" right away (no second POST from a re-click)
+  if (document.getElementById('pluginDetailModal')?.classList.contains('open')) renderPluginDetail();
   try {
     const res = await api('POST', '/api/plugins/install', {
       url: item.download_url,
@@ -595,6 +726,7 @@ async function installCatalogPlugin(pluginId) {
   } finally {
     state.installingPluginKey = '';
     if (document.getElementById('pluginModal')?.classList.contains('open')) renderPluginModal();
+    if (document.getElementById('pluginDetailModal')?.classList.contains('open')) renderPluginDetail();
   }
 }
 
@@ -622,6 +754,7 @@ async function inspectAndPromptLocalZip() {
       version: info.version,
       description: info.description,
       permissions: info.permissions || [],
+      cookie_domains: info.cookie_domains || [],
       sha256: info.sha256 || '',
       signature_verified: Boolean(info.signature_verified),
       compatible: info.compatible !== false,
@@ -667,7 +800,7 @@ function promptInstallPluginFromUrl() {
 
 async function confirmPendingPluginInstall() {
   const t = state.pendingPluginTrust;
-  if (!t) return;
+  if (!t || state.installingPluginKey || t.compatible === false) return;
   if (t.mode === 'catalog') {
     await installCatalogPlugin(t.id);
     return;

@@ -12,6 +12,7 @@ from core.paths import PrismPaths
 from core.pin_lock import PinLockManager
 from core.plugin_installer import PluginInstaller
 from core.plugin_system import PluginRegistry
+from core.profile_guard import ProfileRunGuard
 from core.profile_manager import ProfileManager
 from core.relay_service import RelayService
 from core.secrets_store import SecretsVault
@@ -41,6 +42,11 @@ class PrismRuntime:
         self.relays = RelayService(self.paths, self.db)
         self.engines = EngineRegistry(self.paths)
         self.sessions = SessionManager(self.db, self.engines)
+        # Launch vs. edit mutual exclusion (P-11 #3). The desktop shell adds the embedded
+        # WebView2 host as a second running probe when the API server is created.
+        self.profile_guard = ProfileRunGuard([self.sessions.is_running])
+        self.profiles.run_guard = self.profile_guard
+        self.relays.run_guard = self.profile_guard
         self.plugins = PluginRegistry(
             self.paths,
             self.db,
@@ -61,6 +67,7 @@ class PrismRuntime:
             self.plugins,
             self.plugin_installer,
         )
+        self.backups.run_guard = self.profile_guard
 
     def get_close_action(self) -> str:
         """Resolve normalized window close behavior: 'tray' | 'taskbar' | 'exit'."""

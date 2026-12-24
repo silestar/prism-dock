@@ -15,6 +15,7 @@ import hashlib
 import io
 import json
 import re
+import socket
 import shutil
 import tempfile
 import zipfile
@@ -26,10 +27,22 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from core import __version__
+from core.catalog_meta import (
+    ICON_PORT,
+    CatalogIconCache,
+    build_catalog_extras,
+    host_is_ip_literal,
+    is_public_ip,
+    parse_https_url,
+    sanitize_cookie_domains,
+    sanitize_icon_url,
+    sanitize_ui_icon,
+)
 from core.database import PrismDatabase
 from core.paths import PrismPaths
 from core.plugin_signing import verify_official_plugin_signature
-from core.plugin_system import PluginRegistry
+from core.plugin_api import describe_permissions
+from core.plugin_system import PLUGIN_ICON_MAX_BYTES, PluginRegistry
 from core.relay_service import RelayService
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -60,6 +73,32 @@ def _parse_semver(ver: str) -> tuple[int, ...]:
     return tuple(int(n) for n in nums[:4]) if nums else (0,)
 
 
+_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+
+def _safe_color(val: Any) -> str:
+    """Catalog colors end up in inline styles: only plain hex colors pass (no url(), no ';')."""
+    text = str(val or "").strip()
+    return text if _COLOR_RE.match(text) else "#5b8cff"
+
+
+def _safe_permissions(val: Any) -> list[str]:
+    """Catalog / manifest permission lists: only non-empty strings survive."""
+    if not isinstance(val, list):
+        return []
+    return [x.strip() for x in val if isinstance(x, str) and x.strip()]
+
+
+def _safe_int(val: Any) -> int:
+    """Catalog numbers are untrusted: anything that is not a non-negative int becomes 0."""
+    if isinstance(val, bool):
+        return 0
+    try:
+        return max(0, int(val or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -78,6 +117,86 @@ class PluginInstaller:
         self.db = db
         self.plugins = plugins
         self.relays = relays
+        # Store icons are downloaded by the host (update proxy channel), never by the UI
+        self.icon_cache = CatalogIconCache(paths.data_dir / "cache" / "catalog_icons", self._fetch_icon_bytes)
+
+    def _icon_channels(self) -> list[tuple[str, str | None]]:
+        """Proxy channels for store icons: no direct-connect fallback behind configured proxies.
+
+        Direct is used only when it is the user's chosen channel (or no proxy exists at all),
+        i.e. exactly when the catalog itself was fetched directly.
+        """
+        cands = self._resolve_proxy_candidates()
+        proxied = [c for c in cands if c[1]]
+        return proxied or [c for c in cands if not c[1]][:1]
+
+    @staticmethod
+    def _resolve_public_ips(host: str) -> list[str]:
+        """Resolve `host`; every address must be public, else ValueError (no partial trust)."""
+        if host_is_ip_literal(host):
+            if not is_public_ip(host):
+                raise ValueError("icon host is not a public address")
+            return [host]
+        infos = socket.getaddrinfo(host, ICON_PORT, type=socket.SOCK_STREAM)
+        ips = list(dict.fromkeys(str(info[4][0]) for info in infos))
+        if not ips or not all(is_public_ip(ip) for ip in ips):
+            raise ValueError("icon host resolves to a non-public address")
+        return ips
+
+    def _fetch_icon_bytes(self, url: str, *, timeout: float = 8.0) -> bytes:
+        """Download a store icon, capped at 64 KB.
+
+        - the URL is re-validated with the same strict parser as the catalog check (https,
+          port 443, no userinfo, public IP literal only);
+        - through a proxy: the proxy channels are tried in order, a non-200 / oversized answer
+          moves on to the next channel; no direct fallback when proxies are configured;
+        - direct: the host is resolved first, all addresses must be public, and the request
+          is pinned to the checked address (TLS SNI + certificate check still use the host
+          name), so a DNS answer that changes between check and connect cannot redirect it;
+        - redirects are never followed and the body is read in chunks.
+        """
+        if not sanitize_icon_url(url, [url]):
+            raise ValueError("icon url rejected")
+        parsed = parse_https_url(url)
+        assert parsed is not None
+        _, host, _port = parsed
+        last_err: Exception | None = None
+        for _label, proxy_url in self._icon_channels():
+            try:
+                client_kwargs: dict[str, Any] = {"timeout": timeout, "follow_redirects": False, "trust_env": False}
+                headers = {"Accept": "image/png,image/webp,image/svg+xml"}
+                target = url
+                extensions: dict[str, Any] = {}
+                if proxy_url:
+                    client_kwargs["proxy"] = proxy_url
+                else:
+                    ip = self._resolve_public_ips(host)[0]
+                    split = urlparse(url)
+                    ip_host = f"[{ip}]" if ":" in ip else ip
+                    target = split._replace(netloc=f"{ip_host}:{ICON_PORT}").geturl()
+                    headers["Host"] = host
+                    extensions["sni_hostname"] = host
+                with httpx.Client(**client_kwargs) as client:
+                    req = client.build_request("GET", target, headers=headers, extensions=extensions)
+                    resp = client.send(req, stream=True)
+                    try:
+                        if resp.status_code != 200:
+                            raise ValueError(f"HTTP {resp.status_code}")
+                        declared = resp.headers.get("content-length")
+                        if declared and declared.isdigit() and int(declared) > PLUGIN_ICON_MAX_BYTES:
+                            raise ValueError("icon too large")
+                        buf = bytearray()
+                        for chunk in resp.iter_bytes():
+                            buf.extend(chunk)
+                            if len(buf) > PLUGIN_ICON_MAX_BYTES:
+                                raise ValueError("icon too large")
+                        return bytes(buf)
+                    finally:
+                        resp.close()
+            except Exception as exc:  # noqa: BLE001 - try the next channel
+                last_err = exc
+                continue
+        raise RuntimeError(f"icon download failed: {last_err or 'unreachable'}")
 
     def _resolve_proxy_candidates(self, proxy_id: str | None = None) -> list[tuple[str, str | None]]:
         pref = (proxy_id or str(self.db.get_setting("update_proxy_id", "auto") or "auto")).strip()
@@ -224,6 +343,7 @@ class PluginInstaller:
             "category": category,
             "target_app": str(manifest.get("target_app") or "global").lower(),
             "permissions": [str(x) for x in (manifest.get("permissions") or []) if str(x).strip()],
+            "cookie_domains": sanitize_cookie_domains(manifest.get("cookie_domains")),
             "capabilities": [str(x) for x in (manifest.get("capabilities") or []) if str(x).strip()],
             "min_prismdock_version": min_ver,
             "compatible": compatible,
@@ -623,16 +743,16 @@ class PluginInstaller:
                     "kind": kind,
                     "category": category,
                     "badge": str(entry.get("badge") or ""),
-                    "color": str(entry.get("color") or "#5b8cff"),
+                    "color": _safe_color(entry.get("color")),
                     "summary": str(entry.get("summary") or entry.get("description") or ""),
                     "changelog": str(entry.get("changelog") or "").strip(),
                     "pricing": str(entry.get("pricing") or "free").strip().lower(),
-                    "permissions": list(entry.get("permissions") or []),
+                    "permissions": _safe_permissions(entry.get("permissions")),
                     "download_url": dl_url,
                     "sha256": sha_hex,
                     "signature_ed25519": sig_b64,
                     "signature_verified": sig_ok,
-                    "size_bytes": int(entry.get("size_bytes") or 0),
+                    "size_bytes": _safe_int(entry.get("size_bytes")),
                     "verified": sig_ok,
                     "registry_id": reg["id"],
                     "registry_name": reg["name"],
@@ -641,6 +761,14 @@ class PluginInstaller:
                     "installed_version": inst_ver,
                     "has_update": has_update,
                 }
+                # Icons: same origin as the catalog URL only (download_url is not trusted for it)
+                item.update(build_catalog_extras(entry, origin_urls=[reg_url], icon_cache=self.icon_cache))
+                if inst is not None:
+                    if not item["cookie_domains"]:
+                        item["cookie_domains"] = sanitize_cookie_domains(inst.get("cookie_domains"))
+                    if not item["ui_icon"]:
+                        item["ui_icon"] = sanitize_ui_icon(inst.get("ui_icon"))
+                item["permission_details"] = describe_permissions(item["permissions"])
                 existing = catalog_by_id.get(pid)
                 if existing is None or _parse_semver(remote_ver) > _parse_semver(existing["version"]):
                     catalog_by_id[pid] = item
@@ -677,16 +805,18 @@ class PluginInstaller:
                         "kind": kind,
                         "category": category,
                         "badge": inst.get("badge", ""),
-                        "color": inst.get("color", "#5b8cff"),
+                        "color": _safe_color(inst.get("color")),
                         "summary": str(payload.get("summary") or inst.get("description") or ""),
                         "changelog": str(payload.get("changelog") or "").strip(),
                         "pricing": str(payload.get("pricing") or "free").strip().lower(),
-                        "permissions": list(payload.get("permissions") or inst.get("permissions") or []),
+                        "permissions": _safe_permissions(payload.get("permissions"))
+                        if isinstance(payload.get("permissions"), list)
+                        else _safe_permissions(inst.get("permissions")),
                         "download_url": dl_url,
                         "sha256": sha_hex,
                         "signature_ed25519": sig_b64,
                         "signature_verified": sig_ok,
-                        "size_bytes": int(payload.get("size_bytes") or 0),
+                        "size_bytes": _safe_int(payload.get("size_bytes")),
                         "verified": sig_ok,
                         "registry_id": "plugin_update_url",
                         "registry_name": "插件自有更新源",
@@ -695,6 +825,13 @@ class PluginInstaller:
                         "installed_version": str(inst["version"]),
                         "has_update": has_update,
                     }
+                    extras = build_catalog_extras(payload, origin_urls=[upd_url], icon_cache=self.icon_cache)
+                    extras["cookie_domains"] = extras["cookie_domains"] or sanitize_cookie_domains(inst.get("cookie_domains"))
+                    extras["ui_icon"] = extras["ui_icon"] or sanitize_ui_icon(inst.get("ui_icon"))
+                    catalog_by_id[pid].update(extras)
+                    catalog_by_id[pid]["permission_details"] = describe_permissions(
+                        catalog_by_id[pid]["permissions"]
+                    )
             except Exception as exc:  # noqa: BLE001
                 errors.append({"registry_id": pid, "name": inst["name"], "error": str(exc)})
 

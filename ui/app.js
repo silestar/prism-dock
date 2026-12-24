@@ -26,6 +26,8 @@ const state = {
   checkingPluginUpdates: false,
   installingPluginKey: null,
   pendingPluginTrust: null,
+  pluginDetail: null, // { id, source: 'catalog' | 'installed' } for the store detail drawer
+  permissionCatalog: null, // backend permission table (plugin_permission_catalog)
   showRegistryEditor: false,
   relays: { total: 0, healthy: 0, degraded: 0, nodes: [], duplicate_exit_groups: [] },
   engines: [],
@@ -224,6 +226,11 @@ async function api(methodOrPath, pathOrOpts = null, body = null) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    // A "workspace locked" answer from any endpoint locks the UI at once (command palette included)
+    if (res.status === 423 || data.code === 'pin_locked') {
+      state.pinLock = { ...(state.pinLock || {}), enabled: true, locked: true };
+      if (typeof renderPinLockOverlay === 'function') renderPinLockOverlay();
+    }
     throw new Error(data.error || `HTTP ${res.status}`);
   }
   return data;
@@ -295,7 +302,7 @@ async function openModal(id) {
 }
 
 function getTopOpenModalId() {
-  const order = ['batchPromptModal', 'pluginWorkbenchModal', 'profileModal', 'pluginModal', 'settingsModal'];
+  const order = ['batchPromptModal', 'pluginWorkbenchModal', 'profileModal', 'pluginDetailModal', 'pluginModal', 'settingsModal'];
   for (const id of order) {
     if (document.getElementById(id)?.classList.contains('open')) return id;
   }
@@ -666,6 +673,7 @@ async function refreshBootstrap(silent = false) {
   state.relays = data.relays || state.relays;
   state.engines = data.engines || [];
   state.plugins = data.plugins || [];
+  state.permissionCatalog = data.plugin_permission_catalog || state.permissionCatalog;
   state.pluginRegistries = data.plugin_registries || [];
   state.skills = data.skills || [];
 
@@ -690,6 +698,7 @@ async function refreshBootstrap(silent = false) {
 
   await refreshPanels();
   renderAll();
+  if (typeof syncProfileModalRunLock === 'function') syncProfileModalRunLock();
   if (typeof renderPinLockOverlay === 'function') renderPinLockOverlay();
 
   if (document.getElementById('settingsModal')?.classList.contains('open')) {
@@ -698,6 +707,8 @@ async function refreshBootstrap(silent = false) {
   if (document.getElementById('pluginModal')?.classList.contains('open')) {
     if (typeof renderPluginModal === 'function') renderPluginModal();
   }
+  // An open command palette re-renders with the fresh selection count, filter total and run state
+  if (window.PrismCommandPalette?.isOpen()) window.PrismCommandPalette.refresh();
   if (!silent) appendLog('info', `状态已同步：共 ${state.profiles.length} 个隔离身份`);
 }
 
@@ -965,7 +976,7 @@ function renderSidebarRow(p, shortcutIndex) {
         </div>
         <div class="id-detail-actions">
           <!-- P1-1: launch / switch / close live in the workspace (header + launch card); the row only edits -->
-          <button type="button" class="btn btn-xs" onclick="openProfileModal('${escapeHtml(p.id)}')">
+          <button type="button" class="btn btn-xs" onclick="requestEditProfile('${escapeHtml(p.id)}')"${editLockAttrs(p)}>
             <svg class="i"><use href="#i-edit"/></svg><span>编辑</span>
           </button>
           <button type="button" class="btn btn-xs" onclick="openProfileContextMenu(event, '${escapeHtml(p.id)}')" title="更多操作">
@@ -1015,6 +1026,43 @@ function profileNotesHtml(p, cls) {
   const notes = profileNotesText(p);
   if (!notes) return '';
   return `<div class="${cls}" title="${escapeHtml(notes)}">${escapeHtml(notes)}</div>`;
+}
+
+// ---------------- P-11 #3: running profiles cannot be edited or deleted ----------------
+
+const PROFILE_EDIT_LOCK_TIP = '请先停止该身份再编辑';
+
+function isProfileEditLocked(p) {
+  return Boolean(p && (p.running || p.starting || p.embedded_running));
+}
+
+// Greyed-out but still focusable/hoverable so the tooltip explains why (disabled buttons swallow hover)
+function editLockAttrs(p, normalTitle = '') {
+  if (isProfileEditLocked(p)) return ` aria-disabled="true" title="运行中 · ${PROFILE_EDIT_LOCK_TIP}"`;
+  return normalTitle ? ` title="${escapeHtml(normalTitle)}"` : '';
+}
+
+// Cache pruning follows the same rule as editing: not while running or starting
+function pruneLockAttrs(p) {
+  return isProfileEditLocked(p) ? ' aria-disabled="true" title="运行中 · 请先停止该身份再清理缓存"' : '';
+}
+
+function requestEditProfile(profileId) {
+  const p = state.profiles.find((x) => x.id === profileId);
+  if (isProfileEditLocked(p)) {
+    toast(`该身份运行中，${PROFILE_EDIT_LOCK_TIP}`, true);
+    return;
+  }
+  if (typeof openProfileModal === 'function') openProfileModal(profileId);
+}
+
+function requestDeleteProfile(profileId) {
+  const p = state.profiles.find((x) => x.id === profileId);
+  if (isProfileEditLocked(p)) {
+    toast(`该身份运行中，请先停止该身份再删除`, true);
+    return;
+  }
+  if (typeof deleteProfile === 'function') deleteProfile(profileId);
 }
 
 function renderSidebar() {
@@ -1187,18 +1235,27 @@ async function runBatchAction(action, extraBody = {}) {
     toast('请先勾选至少一个身份卡片', true);
     return;
   }
+  // Dangerous batch actions (stop all checked, remove a tag) ask first, with the count
+  const confirmText = window.PrismCommandPaletteCore?.batchConfirmMessage(action, ids.length, extraBody) || '';
+  if (confirmText && !window.confirm(confirmText)) return;
   try {
     const res = await api('/api/profiles/batch', {
       method: 'POST',
       body: { action, profile_ids: ids, ...extraBody },
     });
-    const skippedCount = (res.skipped || []).length;
+    const skipped = res.skipped || [];
+    const skippedCount = skipped.length;
     const msg =
       skippedCount > 0
         ? `批量执行完成：成功 ${res.updated_count} 个，拦截/跳过 ${skippedCount} 个`
         : `批量执行完成：已处理 ${res.updated_count} 个身份`;
     toast(msg);
     appendLog(skippedCount > 0 ? 'warn' : 'ok', msg);
+    for (const sk of skipped) {
+      const name = state.profiles.find((x) => x.id === sk.id)?.name || sk.id;
+      appendLog('warn', `已跳过「${name}」：${sk.reason || '未说明原因'}`);
+    }
+    if (skippedCount > 0) showBatchSkippedDetails(res);
     if (action === 'close' || action === 'assign_tag' || action === 'remove_tag' || action === 'assign_relay') {
       state.selectedBatchIds.clear();
     }
@@ -1206,6 +1263,29 @@ async function runBatchAction(action, extraBody = {}) {
   } catch (err) {
     toast(`批量操作失败：${err.message}`, true);
   }
+}
+
+// Skipped identities and reasons (e.g. 运行中) stay viewable after the toast fades
+function showBatchSkippedDetails(res) {
+  const skipped = res.skipped || [];
+  const rows = skipped
+    .map((sk) => {
+      const name = state.profiles.find((x) => x.id === sk.id)?.name || sk.id;
+      return `<li><strong>${escapeHtml(name)}</strong><span>${escapeHtml(sk.reason || '未说明原因')}</span></li>`;
+    })
+    .join('');
+  document.getElementById('batchPromptTitle').textContent = '批量操作结果';
+  document.getElementById('batchPromptBody').innerHTML = `
+    <div class="batch-result-sum">成功 <b>${Number(res.updated_count) || 0}</b> 个 · 跳过 <b>${skipped.length}</b> 个</div>
+    <details class="batch-skip-details" open>
+      <summary>查看跳过的身份与原因</summary>
+      <ul class="batch-skip-list">${rows}</ul>
+    </details>
+    <div style="display:flex;justify-content:flex-end;margin-top:6px;">
+      <button type="button" class="btn btn-sm btn-primary" onclick="closeModal('batchPromptModal')">知道了</button>
+    </div>
+  `;
+  openModal('batchPromptModal');
 }
 
 function promptBatchTag() {
@@ -1694,7 +1774,7 @@ function renderWorkspace() {
       <button type="button" class="btn btn-sm ws-secondary" onclick="duplicateProfile('${escapeHtml(p.id)}')" title="以此档案为模板复制创建新身份">
         <svg class="i"><use href="#i-copy"/></svg><span>复制</span>
       </button>
-      <button type="button" class="btn btn-sm ws-secondary" onclick="openProfileModal('${escapeHtml(p.id)}')" title="编辑身份档案 (F2)">
+      <button type="button" class="btn btn-sm ws-secondary" onclick="requestEditProfile('${escapeHtml(p.id)}')"${editLockAttrs(p, '编辑身份档案 (F2)')}>
         <svg class="i"><use href="#i-edit"/></svg><span>编辑</span>
       </button>
       <button type="button" class="icon-btn ws-more-btn" onclick="openProfileContextMenu(event, '${escapeHtml(p.id)}')" title="更多操作">
@@ -1738,7 +1818,7 @@ function renderWorkspace() {
                 </button>`
               : fpLaunchButtonsHtml(p, 'btn-lg', '启动独立防指纹浏览器')
           }
-          <button type="button" class="btn btn-lg" onclick="openProfileModal('${escapeHtml(p.id)}')">编辑配置</button>
+          <button type="button" class="btn btn-lg" onclick="requestEditProfile('${escapeHtml(p.id)}')"${editLockAttrs(p)}>编辑配置</button>
         </div>
       </div>
     `;
@@ -1769,7 +1849,7 @@ function renderWorkspace() {
         ${profileNotesHtml(p, 'launch-notes')}
         <div class="launch-cta-row">
           <button type="button" class="btn btn-green btn-lg" onclick="focusProfile('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-focus"/></svg>置顶并右半屏贴齐</button>
-          <button type="button" class="btn btn-lg" onclick="openProfileModal('${escapeHtml(p.id)}')">编辑配置</button>
+          <button type="button" class="btn btn-lg" onclick="requestEditProfile('${escapeHtml(p.id)}')"${editLockAttrs(p)}>编辑配置</button>
           <button type="button" class="btn btn-danger btn-lg" onclick="closeProfile('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-stop"/></svg>关闭浏览器进程</button>
         </div>
       </div>
@@ -1806,7 +1886,7 @@ function renderWorkspace() {
           <div class="stat-val">${Number(storage.reclaimable_mb || 0).toFixed(2)} MB</div>
           <div class="stat-sub" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
             <span>Cookie 100% 免疫</span>
-            <button type="button" class="btn btn-xs" onclick="pruneProfileCache('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-trash"/></svg>瘦身缓存</button>
+            <button type="button" class="btn btn-xs" onclick="pruneProfileCache('${escapeHtml(p.id)}')"${pruneLockAttrs(p)}><svg class="i"><use href="#i-trash"/></svg>瘦身缓存</button>
           </div>
         </div>
       </div>
@@ -1832,6 +1912,7 @@ function renderProfileInspector() {
       <div class="dbox">
         <div class="dbox-head"><span>快捷键速查</span></div>
         <div class="kvr"><span>快速切换身份</span><b>Ctrl + 1–9</b></div>
+        <div class="kvr"><span>命令面板</span><b>Ctrl + Shift + P</b></div>
         <div class="kvr"><span>搜索身份</span><b>Ctrl + K</b></div>
         <div class="kvr"><span>系统设置</span><b>Ctrl + ,</b></div>
         <div class="kvr"><span>收起/展开右侧</span><b>Alt + P</b></div>
@@ -1866,8 +1947,8 @@ function renderProfileInspector() {
       <div class="kvr"><span>指纹种子</span><b>#${escapeHtml(String(p.fingerprint_seed || ''))}</b></div>
       <div class="kvr"><span>可清理缓存</span><b>${Number(storage.reclaimable_mb || 0).toFixed(2)} MB</b></div>
       <div style="display:flex;gap:6px;margin-top:2px;">
-        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="pruneProfileCache('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-trash"/></svg>清理缓存</button>
-        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="openProfileModal('${escapeHtml(p.id)}')"><svg class="i"><use href="#i-settings"/></svg>配置</button>
+        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="pruneProfileCache('${escapeHtml(p.id)}')"${pruneLockAttrs(p)}><svg class="i"><use href="#i-trash"/></svg>清理缓存</button>
+        <button type="button" class="btn btn-xs" style="flex:1;justify-content:center;" onclick="requestEditProfile('${escapeHtml(p.id)}')"${editLockAttrs(p)}><svg class="i"><use href="#i-settings"/></svg>配置</button>
       </div>
     </div>
 
@@ -2090,14 +2171,14 @@ function openProfileContextMenu(ev, profileId) {
     <button type="button" class="ctx-item" onclick="dismissContextMenus(); duplicateProfile('${escapeHtml(p.id)}')">
       <span class="ctx-item-left"><svg class="i"><use href="#i-copy"/></svg><span>复制为新身份</span></span>
     </button>
-    <button type="button" class="ctx-item" onclick="dismissContextMenus(); openProfileModal('${escapeHtml(p.id)}')">
+    <button type="button" class="ctx-item" onclick="dismissContextMenus(); requestEditProfile('${escapeHtml(p.id)}')"${editLockAttrs(p)}>
       <span class="ctx-item-left"><svg class="i"><use href="#i-edit"/></svg><span>编辑档案配置</span></span>
-      <kbd>F2</kbd>
+      ${isProfileEditLocked(p) ? '<span class="ctx-hint">运行中</span>' : '<kbd>F2</kbd>'}
     </button>
     <div class="ctx-div"></div>
-    <button type="button" class="ctx-item danger" onclick="dismissContextMenus(); deleteProfile('${escapeHtml(p.id)}')">
+    <button type="button" class="ctx-item danger" onclick="dismissContextMenus(); requestDeleteProfile('${escapeHtml(p.id)}')"${editLockAttrs(p)}>
       <span class="ctx-item-left"><svg class="i"><use href="#i-trash"/></svg><span>删除身份档案</span></span>
-      <kbd>Del</kbd>
+      ${isProfileEditLocked(p) ? '<span class="ctx-hint">运行中</span>' : '<kbd>Del</kbd>'}
     </button>
   `;
 
@@ -2229,6 +2310,11 @@ async function closeProfile(id) {
 }
 
 async function pruneProfileCache(id) {
+  const p = state.profiles.find((x) => x.id === id);
+  if (isProfileEditLocked(p)) {
+    toast('该身份运行中，请先停止该身份再清理缓存', true);
+    return;
+  }
   try {
     const res = await api(`/api/profiles/${encodeURIComponent(id)}/prune-cache`, {
       method: 'POST',
@@ -2342,6 +2428,22 @@ function installCoreContextGuard() {
 }
 
 document.addEventListener('keydown', (e) => {
+  // Ctrl+Shift+P command palette. Works inside inputs too (the chord never types text); plugin
+  // workbench iframes and embedded web sessions keep their own focus and do not trigger it.
+  if (e.ctrlKey && e.shiftKey && !e.altKey && (e.key === 'P' || e.key === 'p' || e.code === 'KeyP')) {
+    e.preventDefault();
+    if (window.PrismCommandPalette) window.PrismCommandPalette.toggle();
+    return;
+  }
+  if (window.PrismCommandPalette?.isOpen()) {
+    // Focus somehow left the palette input: Esc still closes it (never while an IME composes)
+    if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      window.PrismCommandPalette.handleEscape();
+    }
+    return;
+  }
+
   if (e.key === 'Escape') {
     const ctx = document.getElementById('profileCtxMenu');
     if (ctx?.classList.contains('open')) {
@@ -2431,13 +2533,13 @@ document.addEventListener('keydown', (e) => {
 
   if (e.key === 'F2' && state.selectedProfileId) {
     e.preventDefault();
-    if (typeof openProfileModal === 'function') openProfileModal(state.selectedProfileId);
+    requestEditProfile(state.selectedProfileId);
     return;
   }
 
   if (e.key === 'Delete' && state.selectedProfileId) {
     e.preventDefault();
-    if (typeof deleteProfile === 'function') deleteProfile(state.selectedProfileId);
+    requestDeleteProfile(state.selectedProfileId);
   }
 });
 

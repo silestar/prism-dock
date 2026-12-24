@@ -81,6 +81,77 @@ PROFILE_IMMUTABLE_FIELDS = frozenset(
     {"id", "fingerprint_seed", "browser_data_path", "created_at", "updated_at", "engine_id"}
 )
 
+# Fields a plugin may still change while the profile is running (P-11 #3). Closed whitelist:
+# tags / notes are display-only and never take part in a launch, so auto-tagging plugins keep
+# working; every other field is refused until the profile is stopped.
+PROFILE_RUNNING_WRITABLE_FIELDS = frozenset({"tags", "notes"})
+
+# Risk levels shown in the plugin store / install confirmation (P-11 #1).
+RISK_READ = "read"
+RISK_WRITE = "write"
+RISK_SENSITIVE = "sensitive"
+RISK_LEVELS: dict[str, dict[str, Any]] = {
+    RISK_READ: {"label": "只读", "order": 2},
+    RISK_WRITE: {"label": "写入", "order": 1},
+    RISK_SENSITIVE: {"label": "敏感", "order": 0},
+}
+
+# Single source of the v1.5 permission table for the UI: plain-language explanation and risk
+# level per declarable permission (aliases included). The frontend reads this through
+# /api/bootstrap (`plugin_permission_catalog`) and never keeps its own copy.
+PERMISSION_CATALOG: dict[str, dict[str, str]] = {
+    "profiles:read": {"label": "读取本地身份档案列表、运行状态与额度快照", "risk": RISK_READ},
+    "profiles:write": {"label": "修改身份档案信息（名称、邮箱、标签、备注、代理等；种子与数据目录不可改）", "risk": RISK_WRITE},
+    "profiles:write_tags": {"label": "只修改身份档案的分组标签", "risk": RISK_WRITE},
+    "cookies:read": {"label": "读取声明域名下的待注入 Cookie（登录凭据）", "risk": RISK_SENSITIVE},
+    "cookies:write": {"label": "向身份写入声明域名下的 Cookie（如 OAuth 登录）", "risk": RISK_SENSITIVE},
+    "relays:read": {"label": "读取代理节点列表与健康状态", "risk": RISK_READ},
+    "relays:write": {"label": "增删代理节点、导入代理配置、执行测活与端口扫描", "risk": RISK_SENSITIVE},
+    "proxy:read": {"label": "读取代理节点列表与健康状态（relays:read 旧名）", "risk": RISK_READ},
+    "proxy:write": {"label": "维护代理节点与导入配置（relays:write 旧名）", "risk": RISK_SENSITIVE},
+    "metrics:write": {"label": "上报或记录账号额度与指标数据", "risk": RISK_WRITE},
+    "quota:write": {"label": "上报或记录账号额度与指标数据（metrics:write 旧名）", "risk": RISK_WRITE},
+    "quota:subscribe": {"label": "接收所有账号的额度更新广播", "risk": RISK_READ},
+    "secrets:scoped": {"label": "读写该插件独享的加密凭据空间（与其他插件隔离）", "risk": RISK_SENSITIVE},
+    "filesystem:skills_dir": {"label": "读写本地 SKILL.md 技能库目录（磁盘文件）", "risk": RISK_SENSITIVE},
+    "skills:write": {"label": "读写本地技能库目录（filesystem:skills_dir 旧名）", "risk": RISK_SENSITIVE},
+    "network": {"label": "对外发起 HTTP/HTTPS 网络请求（进程内无法强制限制）", "risk": RISK_SENSITIVE},
+}
+
+UNKNOWN_PERMISSION_LABEL = "未知权限"
+
+
+def describe_permission(name: str) -> dict[str, Any]:
+    """Explain one declared permission. Anything outside the table is shown as sensitive."""
+    key = str(name or "").strip()
+    meta = PERMISSION_CATALOG.get(key)
+    if meta is None:
+        return {"name": key, "label": UNKNOWN_PERMISSION_LABEL, "risk": RISK_SENSITIVE, "known": False}
+    return {"name": key, "label": meta["label"], "risk": meta["risk"], "known": True}
+
+
+def describe_permissions(names: Iterable[Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in names or []:
+        key = str(raw or "").strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(describe_permission(key))
+    out.sort(key=lambda d: RISK_LEVELS[d["risk"]]["order"])
+    return out
+
+
+def permission_catalog_payload() -> dict[str, Any]:
+    return {
+        "permissions": {k: dict(v) for k, v in PERMISSION_CATALOG.items()},
+        "risk_levels": {k: {"label": v["label"], "order": v["order"]} for k, v in RISK_LEVELS.items()},
+        "unknown": {"label": UNKNOWN_PERMISSION_LABEL, "risk": RISK_SENSITIVE},
+        "cookie_permissions": ["cookies:read", "cookies:write"],
+    }
+
+
 # Core settings a plugin may read (read-only) through SettingsAPI.get_core().
 CORE_READABLE_SETTINGS = frozenset({"update_proxy_id", "update_custom_proxy", "theme"})
 
@@ -252,6 +323,14 @@ class ProfilesAPI(_DeprecatedPassthrough):
             self._gate.check("profiles:write_tags", "profiles.update_profile(tags)")
         else:
             self._gate.check("profiles:write", f"profiles.update_profile({', '.join(sorted(clean))})")
+        if getattr(self._raw, "run_guard", None) is not None:
+            # While the profile runs only tags / notes may change; anything else raises
+            # ProfileRunningError (checked atomically with the write under the profile lock).
+            return dict(
+                self._raw.update_profile(
+                    profile_id, clean, running_allowed_fields=PROFILE_RUNNING_WRITABLE_FIELDS
+                )
+            )
         return dict(self._raw.update_profile(profile_id, clean))
 
     # Cookie access stays on `profiles` for compatibility; it is gated by cookies:* permissions.

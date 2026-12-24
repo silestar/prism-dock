@@ -8,10 +8,12 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from contextlib import nullcontext
+from typing import Any, Iterable
 
 from core.database import PrismDatabase, utc_now_iso
 from core.paths import PrismPaths, atomic_write_json
+from core.profile_guard import ProfileRunGuard, ProfileRunningError
 from core.secrets_store import SecretsVault
 
 # Only regenerable Chromium caches — NEVER includes Network/Cookies, Local Storage,
@@ -154,6 +156,8 @@ class ProfileManager:
         self.paths = paths
         self.db = db
         self.secrets = secrets
+        # Set by PrismRuntime: refuses update / delete while the profile runs (see core/profile_guard.py)
+        self.run_guard: ProfileRunGuard | None = None
         self.paths.ensure_dirs()
 
     def _generate_seed(self) -> int:
@@ -182,6 +186,39 @@ class ProfileManager:
         profile_id: str | None = None,
     ) -> dict[str, Any]:
         pid = profile_id or f"prof_{uuid.uuid4().hex[:8]}"
+        # Same per-profile lock as update / delete: a create with a reused id waits for a
+        # delete of that id to finish its secret / data-dir cleanup (never races it)
+        with self._edit_guard(pid):
+            return self._create_profile_locked(
+                pid,
+                name=name, email=email, project=project, role=role, app_id=app_id, apps=apps,
+                tags=tags, relay_id=relay_id, custom_proxy=custom_proxy, home_url=home_url,
+                start_urls=start_urls, engine_id=engine_id, lang=lang, accept_lang=accept_lang,
+                custom_timezone=custom_timezone, notes=notes, seed=seed,
+            )
+
+    def _create_profile_locked(
+        self,
+        pid: str,
+        *,
+        name: str,
+        email: str,
+        project: str,
+        role: str,
+        app_id: str,
+        apps: list[str] | None,
+        tags: list[str] | str | None,
+        relay_id: str,
+        custom_proxy: str,
+        home_url: str,
+        start_urls: list[str] | str | None,
+        engine_id: str,
+        lang: str,
+        accept_lang: str | None,
+        custom_timezone: str,
+        notes: str,
+        seed: int | None,
+    ) -> dict[str, Any]:
         if self.db.get_profile(pid):
             raise ValueError(f"Profile already exists: {pid}")
 
@@ -253,13 +290,66 @@ class ProfileManager:
         self.db.upsert_profile(record)
         return self.db.get_profile(pid) or record
 
-    def update_profile(self, profile_id: str, updates: dict[str, Any]) -> dict[str, Any]:
-        existing = self.db.get_profile(profile_id)
-        if not existing:
-            raise KeyError(f"Profile not found: {profile_id}")
+    def _edit_guard(self, profile_id: str):
+        return self.run_guard.lock_for(profile_id) if self.run_guard is not None else nullcontext()
 
-        # fingerprint_seed and browser_data_path are immutable after creation
-        forbidden = {"id", "fingerprint_seed", "browser_data_path", "created_at"}
+    def update_profile(
+        self,
+        profile_id: str,
+        updates: dict[str, Any],
+        *,
+        running_allowed_fields: Iterable[str] | None = None,
+    ) -> dict[str, Any]:
+        """Update profile metadata; refused while the profile is running or starting.
+
+        `running_allowed_fields` is a closed whitelist of fields that may still change while
+        the profile runs (the plugin facade passes `tags` / `notes`). Without a whitelist any
+        update of a running profile is refused (UI / API / batch).
+
+        While running, the update is first normalized into a candidate record (same rules as a
+        normal update) and compared field by field with the stored record: a requested field
+        whose normalized value equals the stored one is not a change. Only the changed
+        whitelisted fields are written back; derived fields (apps, accept_lang, project, ...)
+        are never recomputed, so a tags / notes write cannot touch launch configuration.
+        """
+        with self._edit_guard(profile_id):
+            existing = self.db.get_profile(profile_id)
+            if not existing:
+                raise KeyError(f"Profile not found: {profile_id}")
+            candidate = self._build_candidate(existing, updates or {})
+            if self.run_guard is not None and self.run_guard.is_running(profile_id):
+                if running_allowed_fields is None:
+                    raise ProfileRunningError(profile_id)
+                allowed = frozenset(running_allowed_fields)
+                changed = self._changed_requested_fields(existing, candidate, updates or {})
+                if not changed <= allowed:
+                    raise ProfileRunningError(profile_id)
+                if not changed:
+                    return existing
+                merged = dict(existing)
+                for key in changed:
+                    merged[key] = candidate[key]
+                self.db.upsert_profile(merged)
+                return self.db.get_profile(profile_id) or merged
+            self.db.upsert_profile(candidate)
+            return self.db.get_profile(profile_id) or candidate
+
+    # fingerprint_seed and browser_data_path are immutable after creation
+    _IMMUTABLE_FIELDS = frozenset({"id", "fingerprint_seed", "browser_data_path", "created_at"})
+
+    def _changed_requested_fields(
+        self, existing: dict[str, Any], candidate: dict[str, Any], updates: dict[str, Any]
+    ) -> set[str]:
+        """Requested keys whose normalized candidate value differs from the stored value."""
+        return {
+            k
+            for k in updates
+            if k in existing and k not in self._IMMUTABLE_FIELDS and candidate.get(k) != existing.get(k)
+        }
+
+    def _build_candidate(self, existing: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+        """The record an update would store (normalized, derived fields recomputed). No write."""
+        forbidden = self._IMMUTABLE_FIELDS
         merged = dict(existing)
         for k, v in updates.items():
             if k in forbidden or k not in existing:
@@ -278,6 +368,8 @@ class ProfileManager:
             merged["home_url"] = normalize_home_url(updates.get("home_url"))
         if "start_urls" in updates:
             merged["start_urls"] = normalize_start_urls(updates.get("start_urls"))
+        if "notes" in updates:
+            merged["notes"] = "" if updates.get("notes") is None else str(updates.get("notes"))
 
         engine_id = str(merged.get("engine_id", "fingerprint-chromium"))
         if engine_id == "webview2-embedded":
@@ -306,23 +398,30 @@ class ProfileManager:
             merged.get("lang", "en-US"),
             merged.get("accept_lang") if "accept_lang" in updates else None,
         )
-        self.db.upsert_profile(merged)
-        return self.db.get_profile(profile_id) or merged
+        return merged
 
     def delete_profile(self, profile_id: str, delete_files: bool = False) -> bool:
-        existing = self.db.get_profile(profile_id)
-        if not existing:
-            return False
-        deleted = self.db.delete_profile(profile_id)
-        if self.secrets:
-            for key in self.secrets.list_keys():
-                if key.startswith(f"profile:{profile_id}:"):
-                    self.secrets.delete(key)
-        if delete_files:
-            profile_dir = self.paths.profiles_dir / profile_id
-            if profile_dir.exists() and profile_dir.is_dir():
-                shutil.rmtree(profile_dir, ignore_errors=True)
-        return deleted
+        """Delete a profile record; refused (ProfileRunningError) while it runs or starts.
+
+        Secret and data-dir cleanup run inside the profile lock too, so a profile re-created
+        with the same id (create takes the same lock) never loses its fresh secrets / files.
+        """
+        with self._edit_guard(profile_id):
+            existing = self.db.get_profile(profile_id)
+            if not existing:
+                return False
+            if self.run_guard is not None and self.run_guard.is_running(profile_id):
+                raise ProfileRunningError(profile_id)
+            deleted = self.db.delete_profile(profile_id)
+            if self.secrets:
+                for key in self.secrets.list_keys():
+                    if key.startswith(f"profile:{profile_id}:"):
+                        self.secrets.delete(key)
+            if delete_files:
+                profile_dir = self.paths.profiles_dir / profile_id
+                if profile_dir.exists() and profile_dir.is_dir():
+                    shutil.rmtree(profile_dir, ignore_errors=True)
+            return deleted
 
     def list_profiles(self, *, app_id: str | None = None, project: str | None = None) -> list[dict[str, Any]]:
         items = self.db.list_profiles()
