@@ -435,9 +435,10 @@ class TestMaliciousCatalog(unittest.TestCase):
     DL = "https://cdn.example.net/plugins/demo-1.0.0.zip"
 
     def test_icon_url_rules(self) -> None:
-        origins = [self.REG, self.DL]
+        # Review round 1: icons are same-origin with the catalog URL only (not download_url)
+        origins = [self.REG]
         self.assertEqual(sanitize_icon_url("https://store.example.com/icons/a.png", origins), "https://store.example.com/icons/a.png")
-        self.assertEqual(sanitize_icon_url("https://cdn.example.net/a.svg", origins), "https://cdn.example.net/a.svg")
+        self.assertEqual(sanitize_icon_url("https://cdn.example.net/a.svg", origins), "")
         for bad in (
             "http://store.example.com/a.png",          # not https
             "https://evil.example.org/a.png",          # cross-origin
@@ -513,7 +514,7 @@ class TestMaliciousCatalog(unittest.TestCase):
                 "author": {"evil": True},
                 "homepage": "javascript:alert(1)",
             }
-            ex = build_catalog_extras(entry, origin_urls=[self.REG, self.DL], icon_cache=cache)
+            ex = build_catalog_extras(entry, origin_urls=[self.REG], icon_cache=cache)
             self.assertEqual(ex["icon_url"], "")
             self.assertTrue(ex["description_md_truncated"])
             self.assertEqual(len(ex["description_md"]), DESCRIPTION_MD_MAX_CHARS)

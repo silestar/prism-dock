@@ -160,4 +160,52 @@ await test('second step: tags and proxies', () => {
   assert.equal(view.sections[0].section, '换代理 · 已选 2 个');
 });
 
+// ---- Review round 1 ----
+
+await test('F18: IME composition never reaches the palette; Tab is trapped', () => {
+  const k = core.classifyPaletteKey;
+  assert.equal(k({ key: 'Enter', isComposing: true }), 'compose', 'Enter picks the IME candidate');
+  assert.equal(k({ key: 'ArrowDown', keyCode: 229 }), 'compose', 'arrows move inside the candidate list');
+  assert.equal(k({ key: 'Escape', isComposing: true }), 'compose', 'Esc cancels the composition, not the palette');
+  assert.equal(k({ key: 'Process' }), 'compose');
+  assert.equal(k({ key: 'Enter' }), 'run');
+  assert.equal(k({ key: 'ArrowUp' }), 'up');
+  assert.equal(k({ key: 'ArrowDown' }), 'down');
+  assert.equal(k({ key: 'Escape' }), 'escape');
+  assert.equal(k({ key: 'Tab' }), 'trap');
+  assert.equal(k({ key: 'Tab', shiftKey: true }), 'trap');
+  assert.equal(k({ key: 'P', ctrlKey: true, shiftKey: true }), 'toggle');
+  assert.equal(k({ key: 'p', code: 'KeyP', ctrlKey: true, shiftKey: true, altKey: true }), 'other');
+  assert.equal(k({ key: 'a' }), 'other');
+  assert.equal(k(null), 'other');
+});
+
+await test('F7: dangerous batch actions need a confirmation that states the count', () => {
+  const close = core.batchConfirmMessage('close', 7);
+  assert.match(close, /停止/);
+  assert.match(close, /7 个/);
+  const rm = core.batchConfirmMessage('remove_tag', 3, { tag: '#主力' });
+  assert.match(rm, /移除标签 #主力/);
+  assert.match(rm, /3 个/);
+  for (const a of ['launch', 'assign_tag', 'assign_relay', 'select']) assert.equal(core.batchConfirmMessage(a, 3, { tag: 'x' }), '');
+});
+
+await test('F5: closing / locking leaves nothing typed, listed or remembered', () => {
+  const blank = core.blankPaletteState(true);
+  assert.equal(JSON.stringify(blank), JSON.stringify({ open: true, mode: 'root', query: '', activeIndex: 0, flat: [], checking: false }));
+  assert.equal(core.blankPaletteState(false).open, false);
+  // A second blank state is a fresh object (no shared flat array between renders)
+  assert.notEqual(core.blankPaletteState(true).flat, blank.flat);
+});
+
+await test('F21: while the lock state is being re-read nothing is listed', () => {
+  const store = core.createRecentStore(memStorage());
+  store.push(core.buildCommands(model()).find((c) => c.baseId === 'profile.switch'));
+  const view = core.computePaletteView({ locked: false, checking: true, mode: 'root', query: '', model: model(), store });
+  assert.equal(view.sections.length, 0);
+  const text = JSON.stringify(view);
+  for (const p of PROFILES) assert.ok(!text.includes(p.name));
+  assert.equal(store.load().length, 1, 'checking does not wipe the recents (locking does)');
+});
+
 done();

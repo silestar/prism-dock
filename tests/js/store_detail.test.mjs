@@ -153,4 +153,46 @@ await test('full malicious catalog item renders without active content or errors
   assert.match(old, /暂无更新说明/);
 });
 
+// ---- Review round 1 ----
+
+await test('F8: permission diff between installed version and update', () => {
+  const d = sd.permissionDiff(['profiles:read', 'cookies:read'], ['profiles:read', 'cookies:read', 'network', 'evil:x'], ['a.example.com'], ['a.example.com', 'b.example.com']);
+  assert.equal(JSON.stringify(d.added), JSON.stringify(['network', 'evil:x']));
+  assert.equal(JSON.stringify(d.domainsAdded), JSON.stringify(['b.example.com']));
+  assert.equal(d.changed, true);
+  const html = sd.renderPermissionDiffHtml(d, CATALOG);
+  assertNoActiveContent(html);
+  assert.match(html, /新增权限/);
+  assert.match(html, /network/);
+  assert.match(html, /evil:x/);
+  assert.match(html, /新增 Cookie 域名/);
+  const fewer = sd.permissionDiff(['profiles:read', 'network'], ['profiles:read'], [], []);
+  assert.equal(fewer.changed, false, 'dropping a permission needs no new confirmation');
+  assert.equal(JSON.stringify(fewer.removed), JSON.stringify(['network']));
+  assert.equal(sd.permissionDiff(['a'], ['a'], [], []).changed, false);
+  assert.equal(sd.renderPermissionDiffHtml(sd.permissionDiff(['a'], ['a'], [], []), CATALOG), '');
+  // domain scope only matters with a cookies:* permission
+  assert.equal(sd.permissionDiff(['network'], ['network'], [], ['x.example.com']).changed, false);
+  const evil = sd.renderPermissionDiffHtml(sd.permissionDiff([], ['<img src=x onerror=alert(1)>'], [], []), CATALOG);
+  assertNoActiveContent(evil);
+});
+
+await test('F8: detail renders the diff block when given', () => {
+  const item = { id: 'p', name: 'p', version: '2.0.0', installed: true, installed_version: '1.0.0', permissions: ['network'], compatible: true };
+  const html = sd.renderDetailHtml(item, { currentVersion: '1.5.0', catalog: CATALOG, permissionDiff: sd.permissionDiff([], ['network'], [], []) });
+  assert.match(html, /本次更新的权限变化/);
+});
+
+await test('F24: compat fact falls back to ? and cards open on Enter / Space', () => {
+  const html = sd.renderDetailHtml({ id: 'x', name: 'x', version: '1', compatible: false }, { currentVersion: '1.5.0', catalog: CATALOG });
+  assert.doesNotMatch(html, /≥ v</);
+  assert.match(html, /需要 PrismDock ≥ v\?/);
+  assert.equal(sd.isCardActivateKey({ key: 'Enter' }), true);
+  assert.equal(sd.isCardActivateKey({ key: ' ' }), true);
+  assert.equal(sd.isCardActivateKey({ key: 'Spacebar' }), true);
+  assert.equal(sd.isCardActivateKey({ key: ' ', isComposing: true }), false);
+  assert.equal(sd.isCardActivateKey({ key: 'Enter', ctrlKey: true }), false);
+  assert.equal(sd.isCardActivateKey({ key: 'a' }), false);
+});
+
 done();
