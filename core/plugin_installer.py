@@ -26,10 +26,12 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from core import __version__
+from core.catalog_meta import CatalogIconCache, build_catalog_extras
 from core.database import PrismDatabase
 from core.paths import PrismPaths
 from core.plugin_signing import verify_official_plugin_signature
-from core.plugin_system import PluginRegistry
+from core.plugin_api import describe_permissions
+from core.plugin_system import PLUGIN_ICON_MAX_BYTES, PluginRegistry
 from core.relay_service import RelayService
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -60,6 +62,25 @@ def _parse_semver(ver: str) -> tuple[int, ...]:
     return tuple(int(n) for n in nums[:4]) if nums else (0,)
 
 
+_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+
+
+def _safe_color(val: Any) -> str:
+    """Catalog colors end up in inline styles: only plain hex colors pass (no url(), no ';')."""
+    text = str(val or "").strip()
+    return text if _COLOR_RE.match(text) else "#5b8cff"
+
+
+def _safe_int(val: Any) -> int:
+    """Catalog numbers are untrusted: anything that is not a non-negative int becomes 0."""
+    if isinstance(val, bool):
+        return 0
+    try:
+        return max(0, int(val or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -78,6 +99,40 @@ class PluginInstaller:
         self.db = db
         self.plugins = plugins
         self.relays = relays
+        # Store icons are downloaded by the host (update proxy channel), never by the UI
+        self.icon_cache = CatalogIconCache(paths.data_dir / "cache" / "catalog_icons", self._fetch_icon_bytes)
+
+    def _fetch_icon_bytes(self, url: str, *, timeout: float = 8.0) -> bytes:
+        """Download a store icon through the update proxy channel, capped at 64 KB.
+
+        No redirects are followed (a redirect could leave the catalog origin) and the body is
+        read in chunks so an oversized or endless response is cut off early.
+        """
+        last_err: Exception | None = None
+        for _label, proxy_url in self._resolve_proxy_candidates():
+            try:
+                client_kwargs: dict[str, Any] = {"timeout": timeout, "follow_redirects": False, "trust_env": False}
+                if proxy_url:
+                    client_kwargs["proxy"] = proxy_url
+                with httpx.Client(**client_kwargs) as client:
+                    with client.stream("GET", url, headers={"Accept": "image/png,image/webp,image/svg+xml"}) as resp:
+                        if resp.status_code != 200:
+                            raise ValueError(f"HTTP {resp.status_code}")
+                        declared = resp.headers.get("content-length")
+                        if declared and declared.isdigit() and int(declared) > PLUGIN_ICON_MAX_BYTES:
+                            raise ValueError("icon too large")
+                        buf = bytearray()
+                        for chunk in resp.iter_bytes():
+                            buf.extend(chunk)
+                            if len(buf) > PLUGIN_ICON_MAX_BYTES:
+                                raise ValueError("icon too large")
+                        return bytes(buf)
+            except ValueError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                continue
+        raise RuntimeError(f"icon download failed: {last_err or 'unreachable'}")
 
     def _resolve_proxy_candidates(self, proxy_id: str | None = None) -> list[tuple[str, str | None]]:
         pref = (proxy_id or str(self.db.get_setting("update_proxy_id", "auto") or "auto")).strip()
@@ -224,6 +279,9 @@ class PluginInstaller:
             "category": category,
             "target_app": str(manifest.get("target_app") or "global").lower(),
             "permissions": [str(x) for x in (manifest.get("permissions") or []) if str(x).strip()],
+            "cookie_domains": [
+                str(x).strip().lower() for x in (manifest.get("cookie_domains") or []) if str(x).strip()
+            ] if isinstance(manifest.get("cookie_domains"), list) else [],
             "capabilities": [str(x) for x in (manifest.get("capabilities") or []) if str(x).strip()],
             "min_prismdock_version": min_ver,
             "compatible": compatible,
@@ -623,16 +681,17 @@ class PluginInstaller:
                     "kind": kind,
                     "category": category,
                     "badge": str(entry.get("badge") or ""),
-                    "color": str(entry.get("color") or "#5b8cff"),
+                    "color": _safe_color(entry.get("color")),
                     "summary": str(entry.get("summary") or entry.get("description") or ""),
                     "changelog": str(entry.get("changelog") or "").strip(),
                     "pricing": str(entry.get("pricing") or "free").strip().lower(),
-                    "permissions": list(entry.get("permissions") or []),
+                    "permissions": [str(x) for x in entry.get("permissions") or [] if isinstance(x, str) and x.strip()]
+                    if isinstance(entry.get("permissions"), list) else [],
                     "download_url": dl_url,
                     "sha256": sha_hex,
                     "signature_ed25519": sig_b64,
                     "signature_verified": sig_ok,
-                    "size_bytes": int(entry.get("size_bytes") or 0),
+                    "size_bytes": _safe_int(entry.get("size_bytes")),
                     "verified": sig_ok,
                     "registry_id": reg["id"],
                     "registry_name": reg["name"],
@@ -641,6 +700,15 @@ class PluginInstaller:
                     "installed_version": inst_ver,
                     "has_update": has_update,
                 }
+                item.update(
+                    build_catalog_extras(entry, origin_urls=[reg_url, dl_url], icon_cache=self.icon_cache)
+                )
+                if inst is not None:
+                    if not item["cookie_domains"]:
+                        item["cookie_domains"] = list(inst.get("cookie_domains") or [])
+                    if not item["ui_icon"]:
+                        item["ui_icon"] = str(inst.get("ui_icon") or "")
+                item["permission_details"] = describe_permissions(item["permissions"])
                 existing = catalog_by_id.get(pid)
                 if existing is None or _parse_semver(remote_ver) > _parse_semver(existing["version"]):
                     catalog_by_id[pid] = item
@@ -686,7 +754,7 @@ class PluginInstaller:
                         "sha256": sha_hex,
                         "signature_ed25519": sig_b64,
                         "signature_verified": sig_ok,
-                        "size_bytes": int(payload.get("size_bytes") or 0),
+                        "size_bytes": _safe_int(payload.get("size_bytes")),
                         "verified": sig_ok,
                         "registry_id": "plugin_update_url",
                         "registry_name": "插件自有更新源",
@@ -695,6 +763,13 @@ class PluginInstaller:
                         "installed_version": str(inst["version"]),
                         "has_update": has_update,
                     }
+                    extras = build_catalog_extras(payload, origin_urls=[upd_url, dl_url], icon_cache=self.icon_cache)
+                    extras["cookie_domains"] = extras["cookie_domains"] or list(inst.get("cookie_domains") or [])
+                    extras["ui_icon"] = extras["ui_icon"] or str(inst.get("ui_icon") or "")
+                    catalog_by_id[pid].update(extras)
+                    catalog_by_id[pid]["permission_details"] = describe_permissions(
+                        catalog_by_id[pid]["permissions"]
+                    )
             except Exception as exc:  # noqa: BLE001
                 errors.append({"registry_id": pid, "name": inst["name"], "error": str(exc)})
 

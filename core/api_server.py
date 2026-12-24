@@ -25,9 +25,11 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from core import __version__
+from core.catalog_meta import CATALOG_ICON_ROUTE
 from core.cookie_parser import domain_matches_allowed, extract_root_domain, parse_and_filter_cookies
 from core.engine_adapter import WebView2EmbeddedAdapter, resolve_network_bucket
 from core.pin_lock import PIN_SETTING_KEY
+from core.plugin_api import permission_catalog_payload
 from core.profile_guard import ProfileRunningError
 from core.runtime import PrismRuntime
 from core.secrets_store import SecretsVault
@@ -229,11 +231,29 @@ class LocalApiServer:
                     ctype += "; charset=utf-8"
                 self._send_bytes(HTTPStatus.OK, asset.read_bytes(), ctype)
 
+            def _serve_catalog_icon(self, req_path: str) -> None:
+                # /catalog-icon/<token>: store icon fetched + validated by the host (P-11 #1).
+                # Only tokens registered from the current catalog resolve; failures are 404 so
+                # the UI falls back to the emoji.
+                token = req_path[len(CATALOG_ICON_ROUTE):].strip("/")
+                found = server_ref.runtime.plugin_installer.icon_cache.get(token)
+                if found is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "icon_not_found"})
+                    return
+                data, ctype = found
+                headers = {"X-Content-Type-Options": "nosniff"}
+                if ctype == "image/svg+xml":
+                    headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+                self._send_bytes(HTTPStatus.OK, data, ctype, headers)
+
             def do_GET(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)
                 path = unquote(parsed.path)
                 if path.startswith("/plugin-ui/"):
                     self._serve_plugin_ui(path)
+                    return
+                if path.startswith(CATALOG_ICON_ROUTE):
+                    self._serve_catalog_icon(path)
                     return
                 if not path.startswith("/api/"):
                     self._serve_static(path)
@@ -354,6 +374,8 @@ class LocalApiServer:
                         HTTPStatus.OK,
                         {"profile_id": pid, "running": guard.is_running(pid), "starting": guard.is_starting(pid)},
                     )
+                elif path == "/api/plugins/permission-catalog":
+                    self._send_json(HTTPStatus.OK, permission_catalog_payload())
                 elif path == "/api/relays":
                     rt = server_ref.runtime
                     nodes = (
@@ -1743,6 +1765,7 @@ class LocalApiServer:
             "engines": rt.engines.list_engines(),
             "engine_installer": rt.engine_installer.get_status(),
             "plugins": rt.plugins.list_plugins(),
+            "plugin_permission_catalog": permission_catalog_payload(),
             "plugin_registries": rt.plugin_installer.list_registries(),
             "skills": rt.skills.list_skills() if has_skill_studio else [],
             "work_area": self.window_manager.get_work_area().to_dict(),
