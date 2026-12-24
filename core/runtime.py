@@ -67,6 +67,7 @@ class PrismRuntime:
             self.plugins,
             self.plugin_installer,
         )
+        self.backups.run_guard = self.profile_guard
 
     def get_close_action(self) -> str:
         """Resolve normalized window close behavior: 'tray' | 'taskbar' | 'exit'."""

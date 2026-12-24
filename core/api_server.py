@@ -851,14 +851,9 @@ class LocalApiServer:
                         raise ValueError("请选择 .pdbackup 备份文件。")
                     raw_bytes = base64.b64decode(raw_b64)
                     mode = str(body.get("mode") or "merge").strip().lower()
-                    if mode == "replace":
-                        rt.sessions.close_all()
-                        if server_ref.embedded_host is not None:
-                            for rp in list(rt.profiles.list_profiles()):
-                                try:
-                                    server_ref.embedded_host.close_profile(rp["id"])
-                                except Exception:
-                                    pass
+                    # Running / starting profiles are never rewritten (P-11 #3): replace mode is
+                    # refused with 409 while any profile runs, merge mode skips those profiles
+                    # and reports them in `skipped`. Nothing is closed implicitly.
                     res = rt.backups.restore_backup(
                         raw_bytes,
                         str(body.get("password") or ""),

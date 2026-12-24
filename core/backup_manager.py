@@ -26,9 +26,11 @@ import sys
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
+from contextlib import nullcontext
 from typing import Any, Callable
 
 from core import __version__
+from core.profile_guard import RestoreBlockedError
 from core.paths import PrismPaths, atomic_write_bytes
 from core.pin_lock import PIN_SETTING_KEY
 
@@ -262,6 +264,10 @@ def _is_safe_rel_path(rel_str: str) -> Path | None:
     return p
 
 
+SKIP_PROFILE_RUNNING_REASON = "运行中，已跳过（该身份的配置、凭据与 Cookie 保持不变，停止后可再次恢复）"
+SKIP_RELAY_RUNNING_REASON = "节点正被运行中的身份使用，已跳过（节点地址保持不变）"
+
+
 class BackupManager:
     """Manages end-to-end encrypted `.pdbackup` export, inspection, and cross-machine restore."""
 
@@ -282,6 +288,8 @@ class BackupManager:
         self.relays = relays
         self.plugins = plugins
         self.plugin_installer = plugin_installer
+        # Set by PrismRuntime (P-11 #3): restore never rewrites a running / starting profile
+        self.run_guard: Any = None
 
     @property
     def backups_dir(self) -> Path:
@@ -468,6 +476,36 @@ class BackupManager:
 
         header, payload = decrypt_backup_payload(raw_bytes, password)
 
+        guard = self.run_guard
+        # New launches are refused for the whole restore (both modes): a profile that is not
+        # running when it is checked stays stopped until its data has been written.
+        with guard.blocking_launches() if guard is not None else nullcontext():
+            if norm_mode == "replace":
+                backup_ids = [
+                    str(p.get("id")) for p in (payload.get("profiles") or []) if isinstance(p, dict) and p.get("id")
+                ]
+                local_ids = [str(p["id"]) for p in self.db.list_profiles()]
+                if guard is not None:
+                    running = guard.running_among([*local_ids, *backup_ids])
+                    if running:
+                        raise RestoreBlockedError(running)
+                    # Hold every profile lock while the tables are wiped and rewritten
+                    with guard.holding([*local_ids, *backup_ids]):
+                        return self._restore_payload(header, payload, norm_mode, import_cookies_fn)
+                return self._restore_payload(header, payload, norm_mode, import_cookies_fn)
+            return self._restore_payload(header, payload, norm_mode, import_cookies_fn)
+
+    def _restore_payload(
+        self,
+        header: dict[str, Any],
+        payload: dict[str, Any],
+        norm_mode: str,
+        import_cookies_fn: Callable[[str, str], dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        guard = self.run_guard
+        skipped: list[dict[str, str]] = []
+        skipped_pids: set[str] = set()
+
         if norm_mode == "replace":
             self.plugins.shutdown()
             self.db.clear_tables_for_replace_restore(keep_settings={PIN_SETTING_KEY})
@@ -481,29 +519,58 @@ class BackupManager:
                     except OSError:
                         pass
 
-        # 1. Restore relays first so profiles' relay_id references stay valid
+        # 1. Restore relays first so profiles' relay_id references stay valid. Merge mode never
+        #    re-points a node that a running profile is bound to.
         relays_restored = 0
         for node in payload.get("relays") or []:
             if isinstance(node, dict) and node.get("id") and node.get("url"):
+                rid = str(node["id"])
+                if norm_mode == "merge" and guard is not None:
+                    current = self.db.get_relay_node(rid)
+                    if current and str(current.get("url") or "") != str(node.get("url") or ""):
+                        bound_running = [
+                            p for p in self.db.list_profiles()
+                            if str(p.get("relay_id") or "") == rid and guard.is_running(str(p["id"]))
+                        ]
+                        if bound_running:
+                            skipped.append({
+                                "kind": "relay",
+                                "id": rid,
+                                "name": str(current.get("name") or rid),
+                                "reason": SKIP_RELAY_RUNNING_REASON,
+                            })
+                            continue
                 self.db.upsert_relay_node(node)
                 relays_restored += 1
 
-        # 2. Restore profiles with safe local UserData paths
+        # 2. Restore profiles with safe local UserData paths. Merge mode checks each profile
+        #    under its lock: running / starting ones are skipped (with their secrets & cookies).
         profiles_restored = 0
         for raw_p in payload.get("profiles") or []:
             if not isinstance(raw_p, dict) or not raw_p.get("id") or not raw_p.get("name"):
                 continue
             pid = str(raw_p["id"])
-            existing = self.db.get_profile(pid)
-            p_copy = dict(raw_p)
-            if existing and existing.get("browser_data_path"):
-                p_copy["browser_data_path"] = existing["browser_data_path"]
-            else:
-                local_dir = self.paths.profiles_dir / pid
-                local_dir.mkdir(parents=True, exist_ok=True)
-                p_copy["browser_data_path"] = str(local_dir)
-            self.db.upsert_profile(p_copy)
-            profiles_restored += 1
+            with guard.lock_for(pid) if guard is not None else nullcontext():
+                if norm_mode == "merge" and guard is not None and guard.is_running(pid):
+                    current = self.db.get_profile(pid) or {}
+                    skipped.append({
+                        "kind": "profile",
+                        "id": pid,
+                        "name": str(current.get("name") or raw_p.get("name") or pid),
+                        "reason": SKIP_PROFILE_RUNNING_REASON,
+                    })
+                    skipped_pids.add(pid)
+                    continue
+                existing = self.db.get_profile(pid)
+                p_copy = dict(raw_p)
+                if existing and existing.get("browser_data_path"):
+                    p_copy["browser_data_path"] = existing["browser_data_path"]
+                else:
+                    local_dir = self.paths.profiles_dir / pid
+                    local_dir.mkdir(parents=True, exist_ok=True)
+                    p_copy["browser_data_path"] = str(local_dir)
+                self.db.upsert_profile(p_copy)
+                profiles_restored += 1
 
         # 3. Restore safe settings (never overwrite local PIN lock)
         settings_restored = 0
@@ -518,6 +585,12 @@ class BackupManager:
         raw_secrets = payload.get("secrets") or {}
         secrets_restored = 0
         if isinstance(raw_secrets, dict):
+            if skipped_pids:
+                # Credentials of skipped (running) profiles stay as they are on this machine
+                raw_secrets = {
+                    k: v for k, v in raw_secrets.items()
+                    if not any(str(k).startswith(f"profile:{pid}:") for pid in skipped_pids)
+                }
             secrets_restored = self.secrets.merge_all_plaintext(
                 raw_secrets,
                 replace=(norm_mode == "replace"),
@@ -598,7 +671,7 @@ class BackupManager:
             for pid, ck_list in exported_cookies.items():
                 if not isinstance(ck_list, list) or not ck_list:
                     continue
-                if not self.db.get_profile(str(pid)):
+                if not self.db.get_profile(str(pid)) or str(pid) in skipped_pids:
                     continue
                 try:
                     if import_cookies_fn is not None:
@@ -625,4 +698,6 @@ class BackupManager:
                 "skills": skills_restored,
                 "cookie_profiles": cookies_restored,
             },
+            # Items left untouched because they were in use (merge mode), with the reason
+            "skipped": skipped,
         }
