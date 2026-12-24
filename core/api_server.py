@@ -30,7 +30,7 @@ from core.cookie_parser import domain_matches_allowed, extract_root_domain, pars
 from core.engine_adapter import WebView2EmbeddedAdapter, resolve_network_bucket
 from core.pin_lock import PIN_SETTING_KEY
 from core.plugin_api import permission_catalog_payload
-from core.profile_guard import ProfileRunningError
+from core.profile_guard import LaunchBlockedError, ProfileRunningError
 from core.runtime import PrismRuntime
 from core.secrets_store import SecretsVault
 from core.window_manager import WindowManager
@@ -128,6 +128,13 @@ class LocalApiServer:
                 self._send_bytes(status, body, "application/json; charset=utf-8")
 
             def _send_profile_running(self, exc: ProfileRunningError) -> None:
+                payload: dict[str, Any] = {"error": str(exc), "code": exc.code, "profile_id": exc.profile_id}
+                running_ids = getattr(exc, "running_ids", None)
+                if running_ids:
+                    payload["running_ids"] = list(running_ids)
+                self._send_json(HTTPStatus.CONFLICT, payload)
+
+            def _send_launch_blocked(self, exc: LaunchBlockedError) -> None:
                 self._send_json(
                     HTTPStatus.CONFLICT,
                     {"error": str(exc), "code": exc.code, "profile_id": exc.profile_id},
@@ -295,6 +302,8 @@ class LocalApiServer:
                     self._handle_api_post(path, body)
                 except ProfileRunningError as exc:
                     self._send_profile_running(exc)
+                except LaunchBlockedError as exc:
+                    self._send_launch_blocked(exc)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 except (ValueError, PermissionError, FileNotFoundError) as exc:
@@ -315,6 +324,8 @@ class LocalApiServer:
                     self._handle_api_put(path, body)
                 except ProfileRunningError as exc:
                     self._send_profile_running(exc)
+                except LaunchBlockedError as exc:
+                    self._send_launch_blocked(exc)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 except ValueError as exc:
@@ -485,21 +496,20 @@ class LocalApiServer:
                     skipped: list[dict[str, str]] = []
                     if action == "launch":
                         for pid in pids:
-                            prof = rt.profiles.get_profile(pid)
-                            if not prof:
+                            if not rt.profiles.get_profile(pid):
                                 continue
-                            if prof.get("engine_id") == "webview2-embedded":
-                                if server_ref.embedded_host is None:
-                                    skipped.append({"id": pid, "reason": "非桌面混合壳环境"})
-                                    continue
-                                res = server_ref.open_embedded_with_preflight(pid, preflight=bool(body.get("preflight", True)))
-                            else:
-                                res = server_ref.launch_profile_with_preflight(
+                            try:
+                                # The engine is chosen inside the "starting" reservation, so a
+                                # concurrent edit cannot flip engine_id between choice and launch
+                                res = server_ref.start_profile(
                                     pid,
                                     preflight=bool(body.get("preflight", True)),
                                     dock_right=bool(body.get("dock_right", True)),
                                     sidebar_width=int(body.get("sidebar_width", 332)),
                                 )
+                            except LaunchBlockedError as exc:
+                                skipped.append({"id": pid, "reason": str(exc)})
+                                continue
                             if res.get("blocked"):
                                 skipped.append({"id": pid, "reason": str(res.get("reason") or "被并发/插件规则拦截")})
                             else:
@@ -1135,13 +1145,14 @@ class LocalApiServer:
                         self._send_json(HTTPStatus.OK, res)
                         return
                     if action == "prune-cache":
-                        emb_running = (
-                            server_ref.embedded_host is not None
-                            and server_ref.embedded_host.is_running(pid)
-                        )
-                        if rt.sessions.is_running(pid) or emb_running:
-                            raise ValueError("请先关闭该身份的浏览器窗口或内置会话后再执行缓存瘦身。")
-                        res = rt.profiles.prune_profile_cache(pid)
+                        # Checked (incl. "starting") and pruned under the profile lock
+                        try:
+                            with rt.profile_guard.editing(pid):
+                                res = rt.profiles.prune_profile_cache(pid)
+                        except ProfileRunningError as exc:
+                            raise ProfileRunningError(
+                                pid, "请先关闭该身份的浏览器窗口或内置会话后再执行缓存瘦身。"
+                            ) from exc
                         self._send_json(HTTPStatus.OK, res)
                         return
                     if action == "secret":
@@ -1237,12 +1248,15 @@ class LocalApiServer:
                 parts = [p for p in path.split("/") if p]
                 if len(parts) == 3 and parts[1] == "profiles":
                     pid = parts[2]
-                    updated = rt.profiles.update_profile(pid, body)
-                    server_ref._apply_profile_secrets(pid, body)
-                    cookie_res = None
-                    raw_cookies = str(body.get("raw_cookies") or "").strip()
-                    if raw_cookies:
-                        cookie_res = server_ref.import_cookies_for_profile(pid, raw_cookies)
+                    # Record + secrets + cookies are checked and written under one profile lock:
+                    # a launch cannot start between the record update and the cookie write
+                    with rt.profile_guard.editing(pid):
+                        updated = rt.profiles.update_profile(pid, body)
+                        server_ref._apply_profile_secrets(pid, body)
+                        cookie_res = None
+                        raw_cookies = str(body.get("raw_cookies") or "").strip()
+                        if raw_cookies:
+                            cookie_res = server_ref.import_cookies_for_profile(pid, raw_cookies)
                     if server_ref.embedded_host is not None and server_ref.embedded_host.is_running(pid):
                         try:
                             server_ref.embedded_host.notify_ui_refresh()
@@ -1298,6 +1312,8 @@ class LocalApiServer:
         return self.base_url
 
     def stop(self) -> None:
+        # Unregister this server's embedded-session probe (a new server registers its own)
+        self.runtime.profile_guard.remove_running_probe(self._embedded_running)
         try:
             self.runtime.plugins.shutdown()
         except Exception:
@@ -1311,16 +1327,46 @@ class LocalApiServer:
             self._thread = None
 
     def _embedded_running(self, profile_id: str) -> bool:
+        # Bound method of this server: registered as a running probe in __init__, removed in stop()
         host = self.embedded_host
         return host is not None and bool(host.is_running(profile_id))
 
     def _open_profile_from_plugin(self, profile_id: str) -> dict[str, Any]:
-        prof = self.runtime.profiles.get_profile(profile_id)
-        if not prof:
+        if not self.runtime.profiles.get_profile(profile_id):
             raise KeyError(f"Profile not found: {profile_id}")
-        if prof.get("engine_id") == "webview2-embedded" and self.embedded_host is not None:
-            return self.open_embedded_with_preflight(profile_id, preflight=True)
-        return self.launch_profile_with_preflight(profile_id, preflight=True)
+        return self.start_profile(profile_id, preflight=True, embedded_fallback=True)
+
+    def start_profile(
+        self,
+        profile_id: str,
+        *,
+        preflight: bool = True,
+        dock_right: bool = True,
+        sidebar_width: int = 332,
+        embedded_fallback: bool = False,
+    ) -> dict[str, Any]:
+        """Launch a profile with the engine its record names, read inside the reservation.
+
+        The "starting" reservation is taken first and the profile (engine_id included) is read
+        afterwards, so an edit can no longer flip engine_id between engine choice and launch.
+        `embedded_fallback` keeps the plugin behaviour: without the desktop shell an embedded
+        profile falls back to the independent-browser launch path.
+        """
+        with self.runtime.profile_guard.launching(profile_id):
+            prof = self.runtime.profiles.get_profile(profile_id)
+            if not prof:
+                raise KeyError(f"Profile not found: {profile_id}")
+            if prof.get("engine_id") == "webview2-embedded":
+                if self.embedded_host is not None:
+                    return self._open_embedded_with_preflight_impl(profile_id, preflight=preflight)
+                if not embedded_fallback:
+                    return {"blocked": True, "reason": "非桌面混合壳环境", "profile_id": profile_id}
+            return self._launch_profile_with_preflight_impl(
+                profile_id,
+                preflight=preflight,
+                dock_right=dock_right,
+                sidebar_width=sidebar_width,
+            )
 
     # ---------------- Business Aggregation Helpers ----------------
 
@@ -1403,11 +1449,14 @@ class LocalApiServer:
         freed_bytes = 0
         for prof in rt.profiles.list_profiles():
             pid = prof["id"]
-            emb_running = self.embedded_host is not None and bool(self.embedded_host.is_running(pid))
-            if rt.sessions.is_running(pid) or emb_running:
+            try:
+                # Same guard as edits: running or starting profiles are skipped, and the
+                # check + prune happen under the profile lock (no launch in between)
+                with rt.profile_guard.editing(pid):
+                    res = rt.profiles.prune_profile_cache(pid)
+            except ProfileRunningError:
                 skipped_running += 1
                 continue
-            res = rt.profiles.prune_profile_cache(pid)
             freed_bytes += int(res.get("freed_bytes", 0))
             pruned_profiles += 1
         return {

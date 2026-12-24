@@ -9,13 +9,31 @@ import socket
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 from urllib.parse import urlparse
 
 import httpx
 
 from core.database import PrismDatabase, utc_now_iso
 from core.paths import PrismPaths
+from core.profile_guard import ProfileRunGuard, ProfileRunningError
+
+
+class RelayInUseError(ProfileRunningError):
+    """A relay node bound to a running (or starting) profile cannot be deleted or re-pointed."""
+
+    code = "relay_in_use_running"
+
+    def __init__(self, relay_id: str, running: list[dict[str, Any]]) -> None:
+        names = "、".join(str(p.get("name") or p.get("id")) for p in running[:5])
+        more = f" 等 {len(running)} 个" if len(running) > 5 else ""
+        super().__init__(
+            str(running[0].get("id") or "") if running else "",
+            f"该代理节点正被运行中的身份使用（{names}{more}），请先停止这些身份再删除或修改节点地址。",
+        )
+        self.relay_id = relay_id
+        self.running_ids = [str(p.get("id") or "") for p in running]
 
 COMMON_LOCAL_PROXY_PORTS: tuple[tuple[int, str], ...] = (
     (7897, "本地代理 :7897"),
@@ -213,6 +231,31 @@ class RelayService:
     def __init__(self, paths: PrismPaths, db: PrismDatabase) -> None:
         self.paths = paths
         self.db = db
+        # Set by PrismRuntime (P-11 #3): nodes bound to running profiles are not deleted / re-pointed
+        self.run_guard: ProfileRunGuard | None = None
+
+    def _referrer_ids(self, relay_id: str) -> list[str]:
+        return [str(p["id"]) for p in self.db.list_profiles() if str(p.get("relay_id") or "") == relay_id]
+
+    @contextmanager
+    def _guard_relay_change(self, relay_id: str, *, url_changes: bool = True) -> Iterator[None]:
+        """Hold the locks of every profile bound to `relay_id`; refuse if any of them runs.
+
+        Used for delete (the cascade clears relay_id on bound profiles) and for a node URL
+        change. Locks are taken in sorted order (ProfileRunGuard.holding), checked and the
+        write happens while they are held, so a launch cannot slip in between.
+        """
+        guard = self.run_guard
+        if guard is None or not url_changes:
+            yield
+            return
+        ids = self._referrer_ids(relay_id)
+        with guard.holding(ids):
+            running = [pid for pid in ids if guard.is_running(pid)]
+            if running:
+                profs = [self.db.get_profile(pid) or {"id": pid} for pid in running]
+                raise RelayInUseError(relay_id, profs)
+            yield
 
     def import_from_config(self, config_path: Path | None = None) -> list[dict[str, Any]]:
         chosen = config_path
@@ -239,8 +282,8 @@ class RelayService:
                 "url": main_cfg["url"],
                 "is_main": True,
             }
-            self.db.upsert_relay_node(node)
-            imported.append(node)
+            if self._upsert_unless_running(node, existing):
+                imported.append(node)
 
         for entry in raw.get("vps_nodes", []):
             if not isinstance(entry, dict) or not entry.get("url"):
@@ -255,10 +298,20 @@ class RelayService:
                 "url": entry["url"],
                 "is_main": False,
             }
-            self.db.upsert_relay_node(node)
-            imported.append(node)
+            if self._upsert_unless_running(node, existing):
+                imported.append(node)
 
         return self.db.list_relay_nodes()
+
+    def _upsert_unless_running(self, node: dict[str, Any], existing: dict[str, Any]) -> bool:
+        """Config import: a node whose URL would change under a running profile is left as is."""
+        url_changes = bool(existing) and str(existing.get("url") or "") != str(node.get("url") or "")
+        try:
+            with self._guard_relay_change(str(node["id"]), url_changes=url_changes):
+                self.db.upsert_relay_node(node)
+            return True
+        except RelayInUseError:
+            return False
 
     def list_nodes(self) -> list[dict[str, Any]]:
         return self.db.list_relay_nodes()
@@ -288,11 +341,15 @@ class RelayService:
             "url": norm_url,
             "is_main": bool(is_main),
         }
-        self.db.upsert_relay_node(node)
+        url_changes = bool(existing) and str(existing.get("url") or "") != norm_url
+        with self._guard_relay_change(nid, url_changes=url_changes):
+            self.db.upsert_relay_node(node)
         return self.db.get_relay_node(nid) or node
 
     def delete_node(self, relay_id: str) -> bool:
-        return self.db.delete_relay_node(relay_id)
+        """Delete a node; refused (RelayInUseError) while a bound profile runs or starts."""
+        with self._guard_relay_change(relay_id):
+            return self.db.delete_relay_node(relay_id)
 
     def add_nodes_from_text(self, raw_text: str) -> dict[str, Any]:
         parsed = parse_smart_proxy_text(raw_text)

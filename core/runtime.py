@@ -46,6 +46,7 @@ class PrismRuntime:
         # WebView2 host as a second running probe when the API server is created.
         self.profile_guard = ProfileRunGuard([self.sessions.is_running])
         self.profiles.run_guard = self.profile_guard
+        self.relays.run_guard = self.profile_guard
         self.plugins = PluginRegistry(
             self.paths,
             self.db,
