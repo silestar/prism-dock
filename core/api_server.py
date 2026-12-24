@@ -28,9 +28,12 @@ from core import __version__
 from core.cookie_parser import domain_matches_allowed, extract_root_domain, parse_and_filter_cookies
 from core.engine_adapter import WebView2EmbeddedAdapter, resolve_network_bucket
 from core.pin_lock import PIN_SETTING_KEY
+from core.profile_guard import ProfileRunningError
 from core.runtime import PrismRuntime
 from core.secrets_store import SecretsVault
 from core.window_manager import WindowManager
+
+BATCH_SKIP_RUNNING_REASON = "运行中，请先停止该身份再修改"
 
 
 class _PrismThreadingHTTPServer(ThreadingHTTPServer):
@@ -71,6 +74,8 @@ class LocalApiServer:
         self._popover_mode = "quota"
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        # An open embedded WebView2 session counts as running for the edit guard
+        self.runtime.profile_guard.add_running_probe(self._embedded_running)
         self.runtime.plugins.bind_runtime_callbacks(
             get_enriched_profiles=self.build_enriched_profiles,
             open_profile=self._open_profile_from_plugin,
@@ -119,6 +124,12 @@ class LocalApiServer:
             def _send_json(self, status: int, payload: Any) -> None:
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self._send_bytes(status, body, "application/json; charset=utf-8")
+
+            def _send_profile_running(self, exc: ProfileRunningError) -> None:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"error": str(exc), "code": exc.code, "profile_id": exc.profile_id},
+                )
 
             def _read_json(self) -> dict[str, Any]:
                 length = int(self.headers.get("Content-Length") or "0")
@@ -262,6 +273,8 @@ class LocalApiServer:
                 try:
                     body = self._read_json()
                     self._handle_api_post(path, body)
+                except ProfileRunningError as exc:
+                    self._send_profile_running(exc)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 except (ValueError, PermissionError, FileNotFoundError) as exc:
@@ -280,6 +293,8 @@ class LocalApiServer:
                 try:
                     body = self._read_json()
                     self._handle_api_put(path, body)
+                except ProfileRunningError as exc:
+                    self._send_profile_running(exc)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 except ValueError as exc:
@@ -298,6 +313,8 @@ class LocalApiServer:
                 query = parse_qs(parsed.query)
                 try:
                     self._handle_api_delete(path, query)
+                except ProfileRunningError as exc:
+                    self._send_profile_running(exc)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 except PermissionError as exc:
@@ -328,6 +345,15 @@ class LocalApiServer:
                     self._send_json(HTTPStatus.OK, server_ref.runtime.pin_lock.get_status())
                 elif path == "/api/profiles":
                     self._send_json(HTTPStatus.OK, {"profiles": server_ref.build_enriched_profiles()})
+                elif path.startswith("/api/profiles/") and path.endswith("/run-state"):
+                    pid = path[len("/api/profiles/"):-len("/run-state")].strip("/")
+                    if not pid or "/" in pid:
+                        raise KeyError(f"unknown_route: {path}")
+                    guard = server_ref.runtime.profile_guard
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"profile_id": pid, "running": guard.is_running(pid), "starting": guard.is_starting(pid)},
+                    )
                 elif path == "/api/relays":
                     rt = server_ref.runtime
                     nodes = (
@@ -471,10 +497,15 @@ class LocalApiServer:
                         for pid in pids:
                             if not rt.profiles.get_profile(pid):
                                 continue
-                            rt.profiles.update_profile(
-                                pid,
-                                {"relay_id": relay_id, "custom_proxy": custom_proxy},
-                            )
+                            # User-initiated batch edits are strict: running profiles are skipped
+                            try:
+                                rt.profiles.update_profile(
+                                    pid,
+                                    {"relay_id": relay_id, "custom_proxy": custom_proxy},
+                                )
+                            except ProfileRunningError:
+                                skipped.append({"id": pid, "reason": BATCH_SKIP_RUNNING_REASON})
+                                continue
                             ok_ids.append(pid)
                     elif action in ("assign_tag", "remove_tag"):
                         tag = str(body.get("tag") or "").strip().lstrip("#")
@@ -489,7 +520,11 @@ class LocalApiServer:
                                 next_tags = cur_tags if tag in cur_tags else [*cur_tags, tag]
                             else:
                                 next_tags = [t for t in cur_tags if t != tag]
-                            rt.profiles.update_profile(pid, {"tags": next_tags})
+                            try:
+                                rt.profiles.update_profile(pid, {"tags": next_tags})
+                            except ProfileRunningError:
+                                skipped.append({"id": pid, "reason": BATCH_SKIP_RUNNING_REASON})
+                                continue
                             ok_ids.append(pid)
                     self._send_json(
                         HTTPStatus.OK,
@@ -1207,10 +1242,8 @@ class LocalApiServer:
                 parts = [p for p in path.split("/") if p]
                 if len(parts) == 3 and parts[1] == "profiles":
                     pid = parts[2]
-                    if rt.sessions.is_running(pid):
-                        rt.sessions.close_profile(pid)
-                    if server_ref.embedded_host is not None:
-                        server_ref.embedded_host.close_profile(pid)
+                    # Running (or starting) profiles are refused with 409 instead of being
+                    # closed implicitly: the user stops them first (P-11 #3).
                     delete_files = query.get("delete_files", ["false"])[0].lower() == "true"
                     deleted = rt.profiles.delete_profile(pid, delete_files=delete_files)
                     self._send_json(HTTPStatus.OK, {"deleted": deleted})
@@ -1254,6 +1287,10 @@ class LocalApiServer:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
+
+    def _embedded_running(self, profile_id: str) -> bool:
+        host = self.embedded_host
+        return host is not None and bool(host.is_running(profile_id))
 
     def _open_profile_from_plugin(self, profile_id: str) -> dict[str, Any]:
         prof = self.runtime.profiles.get_profile(profile_id)
@@ -1557,6 +1594,8 @@ class LocalApiServer:
             **profile,
             "running": (session is not None and session.is_alive()) or embedded_running,
             "embedded_running": embedded_running,
+            # A launch is in flight (edit guard reservation); the UI treats it like running
+            "starting": rt.profile_guard.is_starting(pid),
             "embedded_active": embedded_active,
             "embedded_suspended": embedded_suspended,
             "session": session.to_dict() if session else None,
@@ -1785,6 +1824,19 @@ class LocalApiServer:
     ) -> dict[str, Any]:
         if self.embedded_host is None:
             raise ValueError("内置单窗模式需要在 PrismDock Windows 桌面壳中运行。")
+        # "starting" reservation: edits are refused from here until the session is registered
+        with self.runtime.profile_guard.launching(profile_id):
+            return self._open_embedded_with_preflight_impl(profile_id, preflight=preflight, url=url)
+
+    def _open_embedded_with_preflight_impl(
+        self,
+        profile_id: str,
+        *,
+        preflight: bool = True,
+        url: str | None = None,
+    ) -> dict[str, Any]:
+        if self.embedded_host is None:
+            raise ValueError("内置单窗模式需要在 PrismDock Windows 桌面壳中运行。")
         rt = self.runtime
         profile = rt.profiles.get_profile(profile_id)
         if not profile:
@@ -1868,6 +1920,25 @@ class LocalApiServer:
         }
 
     def launch_profile_with_preflight(
+        self,
+        profile_id: str,
+        *,
+        preflight: bool = True,
+        dock_right: bool = True,
+        sidebar_width: int = 332,
+        start_urls: list[str] | None = None,
+    ) -> dict[str, Any]:
+        # "starting" reservation: edits are refused from here until the session is registered
+        with self.runtime.profile_guard.launching(profile_id):
+            return self._launch_profile_with_preflight_impl(
+                profile_id,
+                preflight=preflight,
+                dock_right=dock_right,
+                sidebar_width=sidebar_width,
+                start_urls=start_urls,
+            )
+
+    def _launch_profile_with_preflight_impl(
         self,
         profile_id: str,
         *,

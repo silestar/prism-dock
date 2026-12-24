@@ -81,6 +81,11 @@ PROFILE_IMMUTABLE_FIELDS = frozenset(
     {"id", "fingerprint_seed", "browser_data_path", "created_at", "updated_at", "engine_id"}
 )
 
+# Fields a plugin may still change while the profile is running (P-11 #3). Closed whitelist:
+# tags / notes are display-only and never take part in a launch, so auto-tagging plugins keep
+# working; every other field is refused until the profile is stopped.
+PROFILE_RUNNING_WRITABLE_FIELDS = frozenset({"tags", "notes"})
+
 # Core settings a plugin may read (read-only) through SettingsAPI.get_core().
 CORE_READABLE_SETTINGS = frozenset({"update_proxy_id", "update_custom_proxy", "theme"})
 
@@ -252,6 +257,14 @@ class ProfilesAPI(_DeprecatedPassthrough):
             self._gate.check("profiles:write_tags", "profiles.update_profile(tags)")
         else:
             self._gate.check("profiles:write", f"profiles.update_profile({', '.join(sorted(clean))})")
+        if getattr(self._raw, "run_guard", None) is not None:
+            # While the profile runs only tags / notes may change; anything else raises
+            # ProfileRunningError (checked atomically with the write under the profile lock).
+            return dict(
+                self._raw.update_profile(
+                    profile_id, clean, running_allowed_fields=PROFILE_RUNNING_WRITABLE_FIELDS
+                )
+            )
         return dict(self._raw.update_profile(profile_id, clean))
 
     # Cookie access stays on `profiles` for compatibility; it is gated by cookies:* permissions.

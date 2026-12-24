@@ -8,10 +8,12 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from contextlib import nullcontext
+from typing import Any, Iterable
 
 from core.database import PrismDatabase, utc_now_iso
 from core.paths import PrismPaths, atomic_write_json
+from core.profile_guard import ProfileRunGuard, ProfileRunningError
 from core.secrets_store import SecretsVault
 
 # Only regenerable Chromium caches — NEVER includes Network/Cookies, Local Storage,
@@ -154,6 +156,8 @@ class ProfileManager:
         self.paths = paths
         self.db = db
         self.secrets = secrets
+        # Set by PrismRuntime: refuses update / delete while the profile runs (see core/profile_guard.py)
+        self.run_guard: ProfileRunGuard | None = None
         self.paths.ensure_dirs()
 
     def _generate_seed(self) -> int:
@@ -253,13 +257,42 @@ class ProfileManager:
         self.db.upsert_profile(record)
         return self.db.get_profile(pid) or record
 
-    def update_profile(self, profile_id: str, updates: dict[str, Any]) -> dict[str, Any]:
-        existing = self.db.get_profile(profile_id)
-        if not existing:
-            raise KeyError(f"Profile not found: {profile_id}")
+    def _edit_guard(self, profile_id: str):
+        return self.run_guard.lock_for(profile_id) if self.run_guard is not None else nullcontext()
 
-        # fingerprint_seed and browser_data_path are immutable after creation
-        forbidden = {"id", "fingerprint_seed", "browser_data_path", "created_at"}
+    def update_profile(
+        self,
+        profile_id: str,
+        updates: dict[str, Any],
+        *,
+        running_allowed_fields: Iterable[str] | None = None,
+    ) -> dict[str, Any]:
+        """Update profile metadata; refused while the profile is running or starting.
+
+        `running_allowed_fields` is a closed whitelist of fields that may still change while
+        the profile runs (the plugin facade passes `tags` / `notes`). Keys whose value equals
+        the stored one are no-ops and do not count as a change. Without a whitelist any
+        update of a running profile is refused (UI / API / batch).
+        """
+        with self._edit_guard(profile_id):
+            existing = self.db.get_profile(profile_id)
+            if not existing:
+                raise KeyError(f"Profile not found: {profile_id}")
+            if self.run_guard is not None and self.run_guard.is_running(profile_id):
+                allowed = frozenset(running_allowed_fields or ())
+                changed = {
+                    k for k, v in (updates or {}).items()
+                    if k in existing and k not in self._IMMUTABLE_FIELDS and existing.get(k) != v
+                }
+                if running_allowed_fields is None or not changed <= allowed:
+                    raise ProfileRunningError(profile_id)
+            return self._apply_update(profile_id, existing, updates)
+
+    # fingerprint_seed and browser_data_path are immutable after creation
+    _IMMUTABLE_FIELDS = frozenset({"id", "fingerprint_seed", "browser_data_path", "created_at"})
+
+    def _apply_update(self, profile_id: str, existing: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+        forbidden = self._IMMUTABLE_FIELDS
         merged = dict(existing)
         for k, v in updates.items():
             if k in forbidden or k not in existing:
@@ -310,10 +343,14 @@ class ProfileManager:
         return self.db.get_profile(profile_id) or merged
 
     def delete_profile(self, profile_id: str, delete_files: bool = False) -> bool:
-        existing = self.db.get_profile(profile_id)
-        if not existing:
-            return False
-        deleted = self.db.delete_profile(profile_id)
+        """Delete a profile record; refused (ProfileRunningError) while it runs or starts."""
+        with self._edit_guard(profile_id):
+            existing = self.db.get_profile(profile_id)
+            if not existing:
+                return False
+            if self.run_guard is not None and self.run_guard.is_running(profile_id):
+                raise ProfileRunningError(profile_id)
+            deleted = self.db.delete_profile(profile_id)
         if self.secrets:
             for key in self.secrets.list_keys():
                 if key.startswith(f"profile:{profile_id}:"):
